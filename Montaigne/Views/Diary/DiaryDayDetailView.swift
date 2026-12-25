@@ -15,6 +15,9 @@ struct DiaryDayDetailView: View {
     @Query(sort: \Quote.createdAt, order: .reverse) private var allQuotes: [Quote]
     @Query(sort: \BookReadingActivity.activityDate, order: .reverse) private var allBookActivities: [BookReadingActivity]
 
+    @State private var editingActivity: BookReadingActivity?
+    @State private var showingAddBookSheet = false
+
     private var dayArticles: [Article] {
         let idSet = Set(entry.savedArticleIDs)
         return allArticles.filter { idSet.contains($0.id) }
@@ -70,18 +73,60 @@ struct DiaryDayDetailView: View {
             .navigationTitle(DateFormatters.diaryHeader.string(from: entry.date))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        showingAddBookSheet = true
+                    } label: {
+                        Label("Log Book", systemImage: "book.badge.plus")
+                    }
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                 }
             }
+            .sheet(item: $editingActivity) { activity in
+                DiaryBookPickerSheet(
+                    entry: entry,
+                    existingActivity: activity,
+                    knownBooks: knownBooksCatalog
+                )
+            }
+            .sheet(isPresented: $showingAddBookSheet) {
+                DiaryBookPickerSheet(
+                    entry: entry,
+                    existingActivity: nil,
+                    knownBooks: knownBooksCatalog
+                )
+            }
+            .onAppear {
+                if entry.selectedCoverImageURL == nil, let fallbackCover = resolveFallbackCover() {
+                    DiaryManager.selectCover(fallbackCover, for: entry, in: modelContext)
+                }
+            }
         }
+    }
+
+    private func resolveFallbackCover() -> String? {
+        for quote in dayQuotes {
+            if let url = quote.coverImageURL ?? quote.article?.coverImageURL ?? quote.article?.issue?.coverImageURL,
+               !url.isEmpty {
+                return url
+            }
+        }
+        for article in dayArticles {
+            if let url = article.coverImageURL ?? article.issue?.coverImageURL, !url.isEmpty {
+                return url
+            }
+        }
+        return dayBookActivities.compactMap(\.coverImageURL).first { !$0.isEmpty }
     }
 
     // MARK: - Cover Header
 
     @ViewBuilder
     private var headerCoverSection: some View {
-        if let coverURL = entry.selectedCoverImageURL, let url = URL(string: coverURL) {
+        if let coverURL = KindleSyncService.highResAmazonCoverURL(entry.selectedCoverImageURL),
+           let url = URL(string: coverURL) {
             AsyncImage(url: url) { phase in
                 switch phase {
                 case .success(let image):
@@ -235,13 +280,65 @@ struct DiaryDayDetailView: View {
                         }
                     }
                     Spacer()
+
+                    Image(systemName: "pencil")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
                 .padding(14)
                 .background(AppTheme.cardSurface.opacity(0.92))
                 .clipShape(RoundedRectangle(cornerRadius: 14))
                 .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.subtleBorder, lineWidth: 1))
+                .contentShape(RoundedRectangle(cornerRadius: 14))
+                .onTapGesture {
+                    editingActivity = activity
+                }
             }
         }
+    }
+
+    private var knownBooksCatalog: [DiaryBookOption] {
+        var seen = Set<String>()
+        var options: [DiaryBookOption] = []
+
+        func appendIfValid(title: String, author: String, coverURL: String?, primaryHex: String, secondaryHex: String) {
+            let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty,
+                  trimmed.caseInsensitiveCompare("Kindle Reading Session") != .orderedSame,
+                  !trimmed.hasPrefix("Kindle Book (") else { return }
+            let key = trimmed.lowercased()
+            guard !seen.contains(key) else { return }
+            seen.insert(key)
+            options.append(
+                DiaryBookOption(
+                    title: trimmed,
+                    author: author,
+                    coverImageURL: coverURL,
+                    primaryHex: primaryHex,
+                    secondaryHex: secondaryHex
+                )
+            )
+        }
+
+        for act in allBookActivities {
+            appendIfValid(
+                title: act.bookTitle,
+                author: act.bookAuthor,
+                coverURL: act.coverImageURL,
+                primaryHex: act.keyColorHex,
+                secondaryHex: act.secondaryColorHex
+            )
+        }
+        for q in allQuotes where q.sourceKind == .kindle {
+            appendIfValid(
+                title: q.sourceTitle,
+                author: q.sourceAuthor,
+                coverURL: q.coverImageURL,
+                primaryHex: q.keyColorHex,
+                secondaryHex: q.secondaryColorHex
+            )
+        }
+        return options
     }
 
     // MARK: - Saved Essays & Magazine Pieces
@@ -285,5 +382,169 @@ struct DiaryDayDetailView: View {
                 .buttonStyle(.plain)
             }
         }
+    }
+}
+
+// MARK: - Tap-to-Assign / Log Book Picker Sheet
+
+private struct DiaryBookOption: Identifiable {
+    let id = UUID()
+    let title: String
+    let author: String
+    let coverImageURL: String?
+    let primaryHex: String
+    let secondaryHex: String
+}
+
+private struct DiaryBookPickerSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.modelContext) private var modelContext
+
+    @Bindable var entry: DiaryEntry
+    let existingActivity: BookReadingActivity?
+    let knownBooks: [DiaryBookOption]
+
+    @State private var customTitle: String = ""
+    @State private var customAuthor: String = ""
+    @State private var searchText: String = ""
+
+    private var filteredBooks: [DiaryBookOption] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return knownBooks }
+        return knownBooks.filter {
+            $0.title.lowercased().contains(q) || $0.author.lowercased().contains(q)
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if !knownBooks.isEmpty {
+                    Section("Your Kindle & Library Books") {
+                        ForEach(filteredBooks) { book in
+                            Button {
+                                apply(
+                                    title: book.title,
+                                    author: book.author,
+                                    coverURL: book.coverImageURL,
+                                    primaryHex: book.primaryHex,
+                                    secondaryHex: book.secondaryHex
+                                )
+                            } label: {
+                                HStack(spacing: 12) {
+                                    if let cover = book.coverImageURL, let url = URL(string: cover) {
+                                        AsyncImage(url: url) { phase in
+                                            if case .success(let img) = phase {
+                                                img.resizable().aspectRatio(contentMode: .fill)
+                                            } else {
+                                                Color(hex: book.primaryHex).opacity(0.25)
+                                            }
+                                        }
+                                        .frame(width: 36, height: 52)
+                                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                                    } else {
+                                        RoundedRectangle(cornerRadius: 5)
+                                            .fill(Color(hex: book.primaryHex).opacity(0.22))
+                                            .frame(width: 36, height: 52)
+                                            .overlay {
+                                                Image(systemName: "book.closed")
+                                                    .font(.caption)
+                                                    .foregroundStyle(Color(hex: book.primaryHex))
+                                            }
+                                    }
+
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(book.title)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(AppTheme.primaryInk)
+                                        if !book.author.isEmpty {
+                                            Text(book.author)
+                                                .font(.caption)
+                                                .foregroundStyle(AppTheme.secondaryInk)
+                                        }
+                                    }
+                                    Spacer()
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Section("Or Enter a Book Manually") {
+                    TextField("Book title", text: $customTitle)
+                    TextField("Author (optional)", text: $customAuthor)
+                    Button("Save Book to This Day") {
+                        let trimmedTitle = customTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !trimmedTitle.isEmpty else { return }
+                        apply(
+                            title: trimmedTitle,
+                            author: customAuthor.trimmingCharacters(in: .whitespacesAndNewlines),
+                            coverURL: nil,
+                            primaryHex: "#5B4A3E",
+                            secondaryHex: "#D4C4B4"
+                        )
+                    }
+                    .disabled(customTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .searchable(text: $searchText, prompt: "Filter books")
+            .navigationTitle(existingActivity == nil ? "Log Book Read" : "Assign Book")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+            }
+            .onAppear {
+                if let existingActivity,
+                   existingActivity.bookTitle.caseInsensitiveCompare("Kindle Reading Session") != .orderedSame {
+                    customTitle = existingActivity.bookTitle
+                    customAuthor = existingActivity.bookAuthor
+                }
+            }
+        }
+    }
+
+    private func apply(
+        title: String,
+        author: String,
+        coverURL: String?,
+        primaryHex: String,
+        secondaryHex: String
+    ) {
+        if let existingActivity {
+            existingActivity.bookTitle = title
+            existingActivity.bookAuthor = author
+            existingActivity.coverImageURL = coverURL
+            existingActivity.keyColorHex = primaryHex
+            existingActivity.secondaryColorHex = secondaryHex
+            existingActivity.dedupFingerprint = BookReadingActivity.makeFingerprint(
+                source: existingActivity.source,
+                kind: existingActivity.kind,
+                bookTitle: title,
+                dayKey: entry.dayKey
+            )
+            DiaryManager.recordBookActivity(existingActivity, in: modelContext)
+        } else {
+            let activity = BookReadingActivity(
+                bookTitle: title,
+                bookAuthor: author,
+                coverImageURL: coverURL,
+                keyColorHex: primaryHex,
+                secondaryColorHex: secondaryHex,
+                source: .kindle,
+                kind: .readingSession,
+                activityDate: entry.date
+            )
+            modelContext.insert(activity)
+            DiaryManager.recordBookActivity(activity, in: modelContext)
+        }
+
+        if let coverURL, !coverURL.isEmpty {
+            DiaryManager.selectCover(coverURL, for: entry, in: modelContext)
+        } else {
+            try? modelContext.save()
+        }
+        dismiss()
     }
 }

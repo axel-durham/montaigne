@@ -7,6 +7,7 @@ import WebKit
 struct AuthenticatedWebView: UIViewRepresentable {
     let url: URL
     var enableSelectionBridge: Bool = true
+    var initialScrollProgress: Double = 0
     var onSelectionChanged: ((String) -> Void)?
     var onScrollProgressChanged: ((Double) -> Void)?
     var onPageLoaded: ((WKWebView, URL?) -> Void)?
@@ -86,6 +87,7 @@ struct AuthenticatedWebView: UIViewRepresentable {
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         var parent: AuthenticatedWebView
         var lastRequestedURL: URL
+        var didRestoreInitialScroll = false
 
         init(parent: AuthenticatedWebView) {
             self.parent = parent
@@ -93,6 +95,23 @@ struct AuthenticatedWebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            if !didRestoreInitialScroll,
+               parent.initialScrollProgress > 0.08,
+               parent.initialScrollProgress < 0.96 {
+                didRestoreInitialScroll = true
+                let target = parent.initialScrollProgress
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                    let js = """
+                    (function() {
+                        const docHeight = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+                        if (docHeight > 120) {
+                            window.scrollTo({ top: Math.round(docHeight * \(target)), behavior: 'auto' });
+                        }
+                    })();
+                    """
+                    webView.evaluateJavaScript(js, completionHandler: nil)
+                }
+            }
             parent.onPageLoaded?(webView, webView.url)
         }
 

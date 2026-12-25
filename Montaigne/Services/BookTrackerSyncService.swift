@@ -286,7 +286,7 @@ final class BookTrackerSyncService: ObservableObject {
         return Set(all.map(\.dedupFingerprint))
     }
 
-    static func parseFlexibleDate(_ raw: String) -> Date? {
+    nonisolated static func parseFlexibleDate(_ raw: String) -> Date? {
         let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { return nil }
         let formats = [

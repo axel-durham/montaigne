@@ -15,11 +15,32 @@ struct KindleSyncSheet: View {
     enum KindlePage: String, CaseIterable {
         case notebook = "Highlights"
         case insights = "Reading Days"
+        case liveLibrary = "Live Progress"
 
         var url: URL {
             switch self {
             case .notebook: return KindleSyncService.notebookURL
             case .insights: return KindleSyncService.readingInsightsURL
+            case .liveLibrary: return KindleSyncService.cloudLibraryURL
+            }
+        }
+
+        var actionTitle: String {
+            switch self {
+            case .notebook: return "Sync Highlights Now"
+            case .insights: return "Sync Reading Days"
+            case .liveLibrary: return "Check Live Progress"
+            }
+        }
+
+        var hintText: String {
+            switch self {
+            case .notebook:
+                return "Sign into Amazon below until your Kindle books appear, then tap Sync Highlights Now."
+            case .insights:
+                return "Once your Kindle Reading Insights calendar loads, tap Sync Reading Days to stamp them into your Diary."
+            case .liveLibrary:
+                return "Tracks your Kindle % progress from read.amazon.com and automatically logs books you read each day going forward."
             }
         }
     }
@@ -49,7 +70,7 @@ struct KindleSyncSheet: View {
                                 } else {
                                     Image(systemName: "arrow.triangle.2.circlepath")
                                 }
-                                Text(selectedPage == .notebook ? "Sync Highlights Now" : "Sync Reading Days")
+                                Text(selectedPage.actionTitle)
                             }
                             .font(.subheadline.weight(.semibold))
                             .frame(maxWidth: .infinity)
@@ -76,14 +97,10 @@ struct KindleSyncSheet: View {
                             .foregroundStyle(AppTheme.secondaryInk)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     } else {
-                        Text(
-                            selectedPage == .notebook
-                                ? "Sign into Amazon below until your Kindle books appear, then tap Sync Highlights Now."
-                                : "Once your Kindle Reading Insights calendar loads, tap Sync Reading Days to stamp them into your Diary."
-                        )
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.secondaryInk)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        Text(selectedPage.hintText)
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.secondaryInk)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
                 .padding(14)
@@ -102,13 +119,24 @@ struct KindleSyncSheet: View {
             .navigationTitle("Kindle Sync")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Menu {
+                        Button(role: .destructive) {
+                            syncService.clearKindleEntriesFromToday(in: modelContext)
+                        } label: {
+                            Label("Clear Today’s Kindle Import", systemImage: "trash")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                 }
             }
             .fileImporter(
                 isPresented: $showingFileImporter,
-                allowedContentTypes: [.plainText, .html],
+                allowedContentTypes: [.plainText, .html, .commaSeparatedText],
                 allowsMultipleSelection: false
             ) { result in
                 guard case .success(let urls) = result, let fileURL = urls.first else { return }
@@ -126,6 +154,8 @@ struct KindleSyncSheet: View {
             _ = await syncService.syncHighlights(from: webView, in: modelContext)
         case .insights:
             _ = await syncService.syncReadingInsights(from: webView, in: modelContext)
+        case .liveLibrary:
+            _ = await syncService.syncLiveProgress(from: webView, in: modelContext)
         }
     }
 }

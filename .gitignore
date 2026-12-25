@@ -1,15 +1,7 @@
-# Xcode & macOS
+# macOS / Xcode user state
 .DS_Store
+*.xcuserstate
+xcuserdata/
+project.xcworkspace/xcuserdata/
 DerivedData/
-*.xcworkspace/xcuserdata/
-*.xcodeproj/xcuserdata/
-*.xcodeproj/project.xcworkspace/xcuserdata/
-*.xccheckout
-*.moved-aside
-*.hmap
-*.ipa
-*.dSYM.zip
-*.dSYM
 build/
-.build/
-.swiftpm/

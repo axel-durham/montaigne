@@ -19,6 +19,7 @@ struct ArticleReaderView: View {
     @State private var showingSavedQuotesSheet = false
     @State private var liveWebView: WKWebView?
     @State private var toastMessage: String?
+    @State private var didRestoreReaderScroll = false
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -152,6 +153,22 @@ struct ArticleReaderView: View {
             if article.readProgress < 0.05 && !article.isRead {
                 article.readProgress = 0.08
             }
+            // Upgrade any previously cached RSS text/title/excerpt that still has raw HTML entities
+            if let cached = article.cachedPlainText, cached.contains("&") {
+                let decoded = FeedService.decodeHTMLEntities(cached)
+                if decoded != cached {
+                    article.cachedPlainText = decoded
+                }
+            }
+            if article.title.contains("&") {
+                article.title = FeedService.decodeHTMLEntities(article.title)
+            }
+            if article.excerpt.contains("&") {
+                article.excerpt = FeedService.decodeHTMLEntities(article.excerpt)
+            }
+            try? modelContext.save()
+        }
+        .onDisappear {
             try? modelContext.save()
         }
         .sheet(isPresented: $showingQuoteComposer) {
@@ -165,100 +182,130 @@ struct ArticleReaderView: View {
     // MARK: - Clean Offline Reader
 
     private var cleanReaderBody: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(article.publicationName.uppercased())
-                        .font(.caption.weight(.semibold))
-                        .tracking(1.1)
-                        .foregroundStyle(Color(hex: article.keyColorHex))
+        let paragraphs = (article.cachedPlainText ?? "")
+            .components(separatedBy: "\n\n")
+            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
-                    Text(article.title)
-                        .font(AppTheme.serifTitle(28, weight: .bold))
-                        .foregroundStyle(AppTheme.primaryInk)
+        return ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(article.publicationName.uppercased())
+                            .font(.caption.weight(.semibold))
+                            .tracking(1.1)
+                            .foregroundStyle(Color(hex: article.keyColorHex))
 
-                    HStack(spacing: 8) {
-                        if !article.author.isEmpty {
-                            Text(article.author)
-                        }
-                        if let date = article.publishedAt {
+                        Text(article.title)
+                            .font(AppTheme.serifTitle(28, weight: .bold))
+                            .foregroundStyle(AppTheme.primaryInk)
+
+                        HStack(spacing: 8) {
+                            if !article.author.isEmpty {
+                                Text(article.author)
+                            }
+                            if let date = article.publishedAt {
+                                Text("·")
+                                Text(DateFormatters.shortDate.string(from: date))
+                            }
                             Text("·")
-                            Text(DateFormatters.shortDate.string(from: date))
+                            Text("\(article.estimatedMinutes) min read")
                         }
-                        Text("·")
-                        Text("\(article.estimatedMinutes) min read")
+                        .font(.subheadline)
+                        .foregroundStyle(AppTheme.secondaryInk)
                     }
-                    .font(.subheadline)
-                    .foregroundStyle(AppTheme.secondaryInk)
-                }
 
-                if let coverURL = article.coverImageURL, let url = URL(string: coverURL) {
-                    AsyncImage(url: url) { phase in
-                        if case .success(let image) = phase {
-                            image
-                                .resizable()
-                                .aspectRatio(contentMode: .fill)
-                                .frame(maxHeight: 230)
-                                .clipShape(RoundedRectangle(cornerRadius: 12))
-                        }
-                    }
-                }
-
-                Text("Tip: tap any paragraph to save it as a quote in your Reading Diary.")
-                    .font(.caption)
-                    .foregroundStyle(AppTheme.secondaryInk)
-                    .padding(.vertical, 6)
-                    .padding(.horizontal, 12)
-                    .background(Color(hex: article.keyColorHex).opacity(0.09))
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-
-                let paragraphs = (article.cachedPlainText ?? "")
-                    .components(separatedBy: "\n\n")
-                    .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-
-                ForEach(Array(paragraphs.enumerated()), id: \.offset) { index, paragraph in
-                    Text(paragraph)
-                        .font(AppTheme.serifBody(fontSize))
-                        .lineSpacing(7)
-                        .foregroundStyle(AppTheme.primaryInk)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            quoteDraftText = paragraph
-                            quoteDraftNote = ""
-                            showingQuoteComposer = true
-                        }
-                        .onAppear {
-                            let ratio = Double(index + 1) / Double(max(1, paragraphs.count))
-                            if ratio > article.readProgress {
-                                article.readProgress = min(1.0, ratio)
-                                if ratio >= 0.94 {
-                                    article.isRead = true
-                                }
+                    if let coverURL = article.coverImageURL, let url = URL(string: coverURL) {
+                        AsyncImage(url: url) { phase in
+                            if case .success(let image) = phase {
+                                image
+                                    .resizable()
+                                    .aspectRatio(contentMode: .fill)
+                                    .frame(maxHeight: 230)
+                                    .clipShape(RoundedRectangle(cornerRadius: 12))
                             }
                         }
-                }
-
-                Divider().padding(.vertical, 12)
-
-                Button {
-                    toggleFinished()
-                } label: {
-                    HStack {
-                        Image(systemName: article.isRead ? "checkmark.circle.fill" : "checkmark.circle")
-                        Text(article.isRead ? "Finished Reading" : "Mark Piece as Finished")
                     }
-                    .font(.headline)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 14)
-                    .background(article.isRead ? AppTheme.accentSage : Color(hex: article.keyColorHex))
-                    .foregroundStyle(.white)
-                    .clipShape(RoundedRectangle(cornerRadius: 14))
+
+                    Text("Tip: tap any paragraph to save it as a quote in your Reading Diary.")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.secondaryInk)
+                        .padding(.vertical, 6)
+                        .padding(.horizontal, 12)
+                        .background(Color(hex: article.keyColorHex).opacity(0.09))
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+
+                    // LazyVStack ensures `.onAppear` only fires as the reader actually scrolls down,
+                    // instead of firing on every paragraph immediately on open.
+                    LazyVStack(alignment: .leading, spacing: 20) {
+                        ForEach(Array(paragraphs.enumerated()), id: \.offset) { index, paragraph in
+                            Text(paragraph)
+                                .font(AppTheme.serifBody(fontSize))
+                                .lineSpacing(7)
+                                .foregroundStyle(AppTheme.primaryInk)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                                .id(index)
+                                .onTapGesture {
+                                    quoteDraftText = paragraph
+                                    quoteDraftNote = ""
+                                    showingQuoteComposer = true
+                                }
+                                .onAppear {
+                                    guard didRestoreReaderScroll, paragraphs.count > 1 else { return }
+                                    let ratio = Double(index + 1) / Double(paragraphs.count)
+                                    if index > 0 && ratio > article.readProgress {
+                                        article.readProgress = min(0.95, ratio)
+                                    }
+                                }
+                        }
+
+                        Divider().padding(.vertical, 12)
+
+                        Button {
+                            toggleFinished()
+                        } label: {
+                            HStack {
+                                Image(systemName: article.isRead ? "checkmark.circle.fill" : "checkmark.circle")
+                                Text(article.isRead ? "Finished Reading" : "Mark Piece as Finished")
+                            }
+                            .font(.headline)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 14)
+                            .background(article.isRead ? AppTheme.accentSage : Color(hex: article.keyColorHex))
+                            .foregroundStyle(.white)
+                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                        }
+                        .padding(.bottom, 40)
+                        .onAppear {
+                            guard didRestoreReaderScroll else { return }
+                            if paragraphs.count >= 4 {
+                                article.readProgress = 1.0
+                                article.isRead = true
+                            }
+                        }
+                    }
                 }
-                .padding(.bottom, 40)
+                .padding(.horizontal, 22)
+                .padding(.top, 18)
             }
-            .padding(.horizontal, 22)
-            .padding(.top, 18)
+            .onAppear {
+                guard !didRestoreReaderScroll else { return }
+                let savedProgress = article.readProgress
+                if !article.isRead && savedProgress > 0.10 && paragraphs.count > 2 {
+                    let targetIndex = min(
+                        paragraphs.count - 1,
+                        max(0, Int((savedProgress * Double(paragraphs.count)).rounded(.down)) - 1)
+                    )
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                        proxy.scrollTo(targetIndex, anchor: .top)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                            didRestoreReaderScroll = true
+                        }
+                    }
+                } else {
+                    didRestoreReaderScroll = true
+                }
+            }
         }
     }
 
@@ -291,6 +338,7 @@ struct ArticleReaderView: View {
                 AuthenticatedWebView(
                     url: url,
                     enableSelectionBridge: true,
+                    initialScrollProgress: article.isRead ? 0 : article.readProgress,
                     onSelectionChanged: { selected in
                         withAnimation(.easeInOut(duration: 0.2)) {
                             selectedWebQuote = selected.count >= 4 ? selected : ""
@@ -299,7 +347,7 @@ struct ArticleReaderView: View {
                     onScrollProgressChanged: { ratio in
                         if ratio > article.readProgress {
                             article.readProgress = ratio
-                            if ratio > 0.92 {
+                            if ratio >= 0.96 {
                                 article.isRead = true
                             }
                         }
@@ -409,6 +457,7 @@ struct ArticleReaderView: View {
         guard !trimmed.isEmpty else { return }
 
         let kind: QuoteSourceKind = (article.issue?.publication?.category == .substack) ? .substack : .article
+        let effectiveCover = article.coverImageURL ?? article.issue?.coverImageURL
         let quote = Quote(
             text: trimmed,
             note: quoteDraftNote,
@@ -416,7 +465,7 @@ struct ArticleReaderView: View {
             sourceAuthor: article.author,
             publicationName: article.publicationName,
             sourceURL: article.url,
-            coverImageURL: article.coverImageURL,
+            coverImageURL: effectiveCover,
             keyColorHex: article.keyColorHex,
             secondaryColorHex: article.secondaryColorHex,
             sourceKind: kind,
@@ -451,6 +500,9 @@ struct ArticleReaderView: View {
             article.readProgress = 1.0
             DiaryManager.recordArticleSaved(article, in: modelContext)
             showToast("Marked as finished")
+        } else {
+            article.readProgress = 0.08
+            showToast("Marked unread")
         }
         try? modelContext.save()
     }

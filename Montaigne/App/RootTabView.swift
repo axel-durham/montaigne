@@ -1,6 +1,10 @@
+import SwiftData
 import SwiftUI
 
 struct RootTabView: View {
+    @Environment(\.modelContext) private var modelContext
+    @Environment(\.scenePhase) private var scenePhase
+
     var body: some View {
         TabView {
             ExploreView()
@@ -24,5 +28,13 @@ struct RootTabView: View {
                 }
         }
         .tint(AppTheme.accentTerracotta)
+        .task {
+            KindleSyncService.shared.checkLiveProgressInBackgroundIfNeeded(in: modelContext)
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .active {
+                KindleSyncService.shared.checkLiveProgressInBackgroundIfNeeded(in: modelContext)
+            }
+        }
     }
 }

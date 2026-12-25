@@ -26,7 +26,8 @@ enum DiaryManager {
         if !entry.savedArticleIDs.contains(article.id) {
             entry.savedArticleIDs.append(article.id)
         }
-        registerCover(article.coverImageURL, fallbackHex: article.keyColorHex, on: entry)
+        let cover = article.coverImageURL ?? article.issue?.coverImageURL
+        registerCover(cover, fallbackHex: article.keyColorHex, on: entry)
         try? context.save()
     }
 
@@ -35,7 +36,11 @@ enum DiaryManager {
         if !entry.savedQuoteIDs.contains(quote.id) {
             entry.savedQuoteIDs.append(quote.id)
         }
-        registerCover(quote.coverImageURL, fallbackHex: quote.keyColorHex, on: entry)
+        let cover = quote.coverImageURL ?? quote.article?.coverImageURL ?? quote.article?.issue?.coverImageURL
+        if quote.coverImageURL == nil, let cover {
+            quote.coverImageURL = cover
+        }
+        registerCover(cover, fallbackHex: quote.keyColorHex, on: entry)
         try? context.save()
     }
 
@@ -46,6 +51,38 @@ enum DiaryManager {
         }
         registerCover(activity.coverImageURL, fallbackHex: activity.keyColorHex, on: entry)
         try? context.save()
+    }
+
+    /// Removes a quote or book activity from an old DiaryEntry (e.g. when correcting a synced Kindle date)
+    /// and deletes the DiaryEntry if no activity remains on that day.
+    static func detachItem(
+        quoteID: UUID? = nil,
+        activityID: UUID? = nil,
+        coverURL: String? = nil,
+        fromDayKey oldKey: String,
+        in context: ModelContext
+    ) {
+        let descriptor = FetchDescriptor<DiaryEntry>(
+            predicate: #Predicate { $0.dayKey == oldKey }
+        )
+        guard let entry = try? context.fetch(descriptor).first else { return }
+
+        if let quoteID {
+            entry.savedQuoteIDs.removeAll { $0 == quoteID }
+        }
+        if let activityID {
+            entry.loggedBookActivityIDs.removeAll { $0 == activityID }
+        }
+        if let coverURL, !coverURL.isEmpty {
+            entry.availableCoverImageURLs.removeAll { $0 == coverURL }
+            if entry.selectedCoverImageURL == coverURL {
+                entry.selectedCoverImageURL = entry.availableCoverImageURLs.first
+            }
+        }
+
+        if !entry.hasActivity {
+            context.delete(entry)
+        }
     }
 
     static func selectCover(_ coverURL: String, for entry: DiaryEntry, in context: ModelContext) {

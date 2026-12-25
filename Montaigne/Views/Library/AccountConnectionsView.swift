@@ -13,10 +13,12 @@ struct AccountConnectionsView: View {
 
     @ObservedObject private var bookSync = BookTrackerSyncService.shared
     @ObservedObject private var kindleSync = KindleSyncService.shared
+    @ObservedObject private var substackSync = SubstackSyncService.shared
 
     @AppStorage("montaigne_goodreads_user_id") private var goodreadsInput: String = ""
 
     @State private var activeSignInTarget: SignInTarget?
+    @State private var showingSubstackSyncSheet = false
     @State private var showingKindleSyncSheet = false
     @State private var importKind: ImportKind?
     @State private var showingFileImporter = false
@@ -31,19 +33,13 @@ struct AccountConnectionsView: View {
     }
 
     enum ImportKind {
+        case kindleSessionsCSV
         case goodreadsCSV
         case marginsCSV
         case marginsMarkdown
     }
 
     private let subscriptionTargets: [SignInTarget] = [
-        SignInTarget(
-            name: "Substack",
-            subtitle: "Sign in to read & download paid newsletters",
-            icon: "envelope.open.fill",
-            colorHex: "#D96A32",
-            url: URL(string: "https://substack.com/sign-in")!
-        ),
         SignInTarget(
             name: "The Atlantic",
             subtitle: "Reuse your subscriber login for monthly issues",
@@ -84,6 +80,45 @@ struct AccountConnectionsView: View {
     var body: some View {
         NavigationStack {
             List {
+                // MARK: Substack Sync (Sign-in + Auto-Import Subscriptions)
+                Section {
+                    Button {
+                        showingSubstackSyncSheet = true
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "envelope.open.fill")
+                                .font(.title3)
+                                .foregroundStyle(.white)
+                                .frame(width: 38, height: 38)
+                                .background(Color(hex: "#D96A32"))
+                                .clipShape(RoundedRectangle(cornerRadius: 9))
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Substack Sign-In & Subscriptions")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(AppTheme.primaryInk)
+                                Text("Sign in once to pull all your subscribed newsletters")
+                                    .font(.caption)
+                                    .foregroundStyle(AppTheme.secondaryInk)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    if !substackSync.progressMessage.isEmpty {
+                        Text(substackSync.progressMessage)
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.accentSage)
+                    }
+                } header: {
+                    Text("Substack")
+                } footer: {
+                    Text("Pulls your free & paid Substack subscriptions into Explore and reuses your session to read and download subscriber-only posts.")
+                }
+
                 // MARK: Kindle Sync (Highlights + Reading Insights)
                 Section {
                     Button {
@@ -117,10 +152,17 @@ struct AccountConnectionsView: View {
                             .font(.caption)
                             .foregroundStyle(AppTheme.accentSage)
                     }
+
+                    Button {
+                        importKind = .kindleSessionsCSV
+                        showingFileImporter = true
+                    } label: {
+                        Label("Import Amazon Reading Sessions CSV", systemImage: "doc.text.magnifyingglass")
+                    }
                 } header: {
                     Text("Kindle")
                 } footer: {
-                    Text("Sign into Amazon once inside Montaigne to pull your Kindle highlights into Quotes and stamp your daily Kindle reading days into the Reading Diary.")
+                    Text("Sign into Amazon once inside Montaigne to pull Kindle highlights into Quotes and match Reading Insights days to your Kindle books, or import Amazon’s Privacy Data Export ReadingSession CSV for exact session history.")
                 }
 
                 // MARK: Goodreads Sync
@@ -227,6 +269,9 @@ struct AccountConnectionsView: View {
             .sheet(item: $activeSignInTarget) { target in
                 PublicationSignInSheet(title: target.name, url: target.url)
             }
+            .sheet(isPresented: $showingSubstackSyncSheet) {
+                SubstackSyncSheet()
+            }
             .sheet(isPresented: $showingKindleSyncSheet) {
                 KindleSyncSheet()
             }
@@ -240,6 +285,8 @@ struct AccountConnectionsView: View {
                 }
                 Task {
                     switch kind {
+                    case .kindleSessionsCSV:
+                        _ = await kindleSync.importKindleFile(from: fileURL, in: modelContext)
                     case .goodreadsCSV:
                         _ = await bookSync.importBookTrackerCSV(from: fileURL, source: .goodreads, in: modelContext)
                     case .marginsCSV:

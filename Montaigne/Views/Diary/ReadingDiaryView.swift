@@ -149,48 +149,51 @@ struct ReadingDiaryView: View {
                 selectedEntry = entry
             }
         } label: {
-            ZStack(alignment: .topLeading) {
-                if let entry, entry.hasActivity {
-                    if let cover = entry.selectedCoverImageURL, let url = URL(string: cover) {
-                        AsyncImage(url: url) { phase in
-                            switch phase {
-                            case .success(let image):
-                                image
-                                    .resizable()
-                                    .aspectRatio(contentMode: .fill)
-                            default:
-                                tintedDayFill(entry)
+            Color.clear
+                .aspectRatio(0.84, contentMode: .fit)
+                .overlay {
+                    if let entry, entry.hasActivity {
+                        if let cover = KindleSyncService.highResAmazonCoverURL(entry.selectedCoverImageURL),
+                           let url = URL(string: cover) {
+                            AsyncImage(url: url) { phase in
+                                switch phase {
+                                case .success(let image):
+                                    image
+                                        .resizable()
+                                        .scaledToFill()
+                                default:
+                                    tintedDayFill(entry)
+                                }
                             }
+                        } else {
+                            tintedDayFill(entry)
                         }
                     } else {
-                        tintedDayFill(entry)
+                        RoundedRectangle(cornerRadius: 8)
+                            .fill(AppTheme.paperBackground)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .stroke(isToday ? AppTheme.accentTerracotta : AppTheme.subtleBorder, lineWidth: isToday ? 1.5 : 1)
+                            )
                     }
-                } else {
-                    RoundedRectangle(cornerRadius: 8)
-                        .fill(AppTheme.paperBackground)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8)
-                                .stroke(isToday ? AppTheme.accentTerracotta : AppTheme.subtleBorder, lineWidth: isToday ? 1.5 : 1)
-                        )
                 }
-
-                Text("\(dayNum)")
-                    .font(.caption2.weight(isToday ? .bold : .medium))
-                    .foregroundStyle(
-                        (entry?.hasActivity == true) ? .white : AppTheme.secondaryInk
-                    )
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 2)
-                    .background(
-                        (entry?.hasActivity == true)
-                            ? Color.black.opacity(0.35)
-                            : Color.clear
-                    )
-                    .clipShape(RoundedRectangle(cornerRadius: 5))
-                    .padding(4)
-            }
-            .aspectRatio(0.84, contentMode: .fit)
-            .clipShape(RoundedRectangle(cornerRadius: 8))
+                .overlay(alignment: .topLeading) {
+                    Text("\(dayNum)")
+                        .font(.caption2.weight(isToday ? .bold : .medium))
+                        .foregroundStyle(
+                            (entry?.hasActivity == true) ? .white : AppTheme.secondaryInk
+                        )
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(
+                            (entry?.hasActivity == true)
+                                ? Color.black.opacity(0.42)
+                                : Color.clear
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                        .padding(4)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 8))
         }
         .buttonStyle(.plain)
         .disabled(entry?.hasActivity != true)
@@ -292,14 +295,26 @@ struct ReadingDiaryView: View {
     // MARK: - Helpers
 
     private func tintedDayFill(_ entry: DiaryEntry) -> some View {
-        LinearGradient(
-            colors: [
-                Color(hex: entry.primaryColorHex),
-                Color(hex: entry.secondaryColorHex)
-            ],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
+        ZStack {
+            LinearGradient(
+                colors: [
+                    Color(hex: entry.primaryColorHex),
+                    Color(hex: entry.secondaryColorHex)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            Image(systemName: fallbackSymbol(for: entry))
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.85))
+                .padding(.top, 12)
+        }
+    }
+
+    private func fallbackSymbol(for entry: DiaryEntry) -> String {
+        if !entry.loggedBookActivityIDs.isEmpty { return "book.closed.fill" }
+        if !entry.savedQuoteIDs.isEmpty { return "quote.opening" }
+        return "doc.text.fill"
     }
 
     private func weekRowHeadline(entry: DiaryEntry, books: [BookReadingActivity]) -> String {

@@ -17,6 +17,7 @@ struct AddSourceSheet: View {
     @State private var customTitle = ""
     @State private var isWorking = false
     @State private var errorMessage: String?
+    @State private var showingSubstackSync = false
 
     var body: some View {
         NavigationStack {
@@ -33,15 +34,41 @@ struct AddSourceSheet: View {
                 switch mode {
                 case .substack:
                     Section {
+                        Button {
+                            showingSubstackSync = true
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "envelope.open.fill")
+                                    .foregroundStyle(.white)
+                                    .frame(width: 32, height: 32)
+                                    .background(Color(hex: "#D96A32"))
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Sign in & Import All My Substacks")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(AppTheme.primaryInk)
+                                    Text("Automatically pull every newsletter you subscribe to")
+                                        .font(.caption)
+                                        .foregroundStyle(AppTheme.secondaryInk)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+
+                    Section {
                         TextField("e.g. personalcanon or stratechery.com", text: $inputText)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .keyboardType(.URL)
                         TextField("Display name (optional)", text: $customTitle)
                     } header: {
-                        Text("Substack Publication")
+                        Text("Or Add a Single Substack")
                     } footer: {
-                        Text("Enter a Substack handle, *.substack.com address, or custom domain. Sign into Substack once under Accounts to read & download paid subscriber posts.")
+                        Text("Enter a Substack handle, *.substack.com address, or custom domain.")
                     }
 
                 case .article:
@@ -79,6 +106,9 @@ struct AddSourceSheet: View {
             }
             .navigationTitle("Add to Montaigne")
             .navigationBarTitleDisplayMode(.inline)
+            .sheet(isPresented: $showingSubstackSync) {
+                SubstackSyncSheet()
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
