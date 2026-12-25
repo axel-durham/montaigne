@@ -1,0 +1,415 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		E47EF09FEA2CE6FAB70F07A2 /* AppTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 580A2AF5D46705BB5396527A /* AppTheme.swift */; };
+		0697273837F288B7AB39E0C6 /* MontaigneApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0640387ADF3000B794175728 /* MontaigneApp.swift */; };
+		EA03BF4DEDDF56835E2E94C8 /* RootTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 401657A2B41B10A022FA0D55 /* RootTabView.swift */; };
+		52F2297CA9621DE3724D18EE /* Article.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6992350A7E32EB3BCBBF00AC /* Article.swift */; };
+		8262EEDF52FC24898C0B0ABA /* BookReadingActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC968D125C2C4DD4B70612A7 /* BookReadingActivity.swift */; };
+		1A2E40A574768C1B525795CC /* DiaryEntry.swift in Sources */ = {isa = PBXBuildFile; fileRef = 63503D944317C9B61872DC12 /* DiaryEntry.swift */; };
+		06BE44784FAAEC87E60409F2 /* IssuePlaylist.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BD3EC4AA693FF2F797A4098 /* IssuePlaylist.swift */; };
+		66F9DBA00B161A6975E46F35 /* Publication.swift in Sources */ = {isa = PBXBuildFile; fileRef = 098FA15C20A4F7A93FB6C374 /* Publication.swift */; };
+		754E6FA6EEBBEAB30BD46DED /* Quote.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDA7E5DFFB1A275B397E457C /* Quote.swift */; };
+		567254175F10E23F561794AB /* BookTrackerSyncService.swift in Sources */ = {isa = PBXBuildFile; fileRef = C14423A5EE46C4AF3D947AA5 /* BookTrackerSyncService.swift */; };
+		605245F3FE38BFB04D3CE9C5 /* ColorExtractor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 41F14EFE915A403B4EEC6CFC /* ColorExtractor.swift */; };
+		28AEA850B835733E26DA5A84 /* DefaultPublications.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66E1C7A1C8FB2E75FD1DF554 /* DefaultPublications.swift */; };
+		49AABD569ACD3A6BB2207364 /* DiaryManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 211027B100CAD341683B4F88 /* DiaryManager.swift */; };
+		8AE9E6455C2A4A5147FA5FC0 /* FeedService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 360BB9C910B3DAF2AEF11A2E /* FeedService.swift */; };
+		4FEBA8F53A98171E9BF49695 /* KindleSyncService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 293E75F6DBC82E5786CEB0A2 /* KindleSyncService.swift */; };
+		EBCB78ADE7E0120CD72E6E49 /* OfflineDownloader.swift in Sources */ = {isa = PBXBuildFile; fileRef = F5FE14807A56A39436AA3D6B /* OfflineDownloader.swift */; };
+		E1BAF4677074CD34E3EF20C0 /* DiaryDayDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB4EA1CD3934D37B82CA539A /* DiaryDayDetailView.swift */; };
+		6C1ABE77EBDBB7B6F6FB7EDB /* ReadingDiaryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 60EC1C4B584C0556F38A493B /* ReadingDiaryView.swift */; };
+		2CC7C73D3B25A1759A4D3928 /* AddSourceSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A89D8F4E95A3FA6AFB1735C /* AddSourceSheet.swift */; };
+		11E715178C75CD56A7DA887B /* ExploreView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38CEB4A456BACFAC98DAD23B /* ExploreView.swift */; };
+		6603E1E8E03654A3507A9BC6 /* IssuePlaylistView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B95A493C59F7AE9444ED000C /* IssuePlaylistView.swift */; };
+		EF1919D5D44201D8E954AAF6 /* AccountConnectionsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 231A961F63B97417C84C1CEE /* AccountConnectionsView.swift */; };
+		C1351549FC0585E3BDBFCE9F /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CFAF22D89B6A274596AD24D /* LibraryView.swift */; };
+		B11B18D95811E4F0F5D11ECF /* KindleSyncSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = F37F6172DA56704A8B6280E4 /* KindleSyncSheet.swift */; };
+		3BE63AA52D2CA345D4C6516D /* QuotesBrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 093F83892622FE105E8A3CF3 /* QuotesBrowserView.swift */; };
+		8FF0A083E3EC9778463A224C /* ArticleReaderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F50ED749DB105B2C9F06860 /* ArticleReaderView.swift */; };
+		D0215DEE257BC74C99A44DC3 /* AuthenticatedWebView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62964F2A1FB39C8E5698DD69 /* AuthenticatedWebView.swift */; };
+		C4387ED2696F48C82CCA104F /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = E1CBDF22F28CF194B707638E /* Assets.xcassets */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		7455E5B5160E71CD7ADF6766 /* Montaigne.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Montaigne.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		580A2AF5D46705BB5396527A /* AppTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AppTheme.swift"; sourceTree = "<group>"; };
+		0640387ADF3000B794175728 /* MontaigneApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MontaigneApp.swift"; sourceTree = "<group>"; };
+		401657A2B41B10A022FA0D55 /* RootTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "RootTabView.swift"; sourceTree = "<group>"; };
+		6992350A7E32EB3BCBBF00AC /* Article.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Article.swift"; sourceTree = "<group>"; };
+		DC968D125C2C4DD4B70612A7 /* BookReadingActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "BookReadingActivity.swift"; sourceTree = "<group>"; };
+		63503D944317C9B61872DC12 /* DiaryEntry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DiaryEntry.swift"; sourceTree = "<group>"; };
+		7BD3EC4AA693FF2F797A4098 /* IssuePlaylist.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "IssuePlaylist.swift"; sourceTree = "<group>"; };
+		098FA15C20A4F7A93FB6C374 /* Publication.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Publication.swift"; sourceTree = "<group>"; };
+		DDA7E5DFFB1A275B397E457C /* Quote.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Quote.swift"; sourceTree = "<group>"; };
+		C14423A5EE46C4AF3D947AA5 /* BookTrackerSyncService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "BookTrackerSyncService.swift"; sourceTree = "<group>"; };
+		41F14EFE915A403B4EEC6CFC /* ColorExtractor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ColorExtractor.swift"; sourceTree = "<group>"; };
+		66E1C7A1C8FB2E75FD1DF554 /* DefaultPublications.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DefaultPublications.swift"; sourceTree = "<group>"; };
+		211027B100CAD341683B4F88 /* DiaryManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DiaryManager.swift"; sourceTree = "<group>"; };
+		360BB9C910B3DAF2AEF11A2E /* FeedService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "FeedService.swift"; sourceTree = "<group>"; };
+		293E75F6DBC82E5786CEB0A2 /* KindleSyncService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "KindleSyncService.swift"; sourceTree = "<group>"; };
+		F5FE14807A56A39436AA3D6B /* OfflineDownloader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "OfflineDownloader.swift"; sourceTree = "<group>"; };
+		EB4EA1CD3934D37B82CA539A /* DiaryDayDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DiaryDayDetailView.swift"; sourceTree = "<group>"; };
+		60EC1C4B584C0556F38A493B /* ReadingDiaryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ReadingDiaryView.swift"; sourceTree = "<group>"; };
+		8A89D8F4E95A3FA6AFB1735C /* AddSourceSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AddSourceSheet.swift"; sourceTree = "<group>"; };
+		38CEB4A456BACFAC98DAD23B /* ExploreView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ExploreView.swift"; sourceTree = "<group>"; };
+		B95A493C59F7AE9444ED000C /* IssuePlaylistView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "IssuePlaylistView.swift"; sourceTree = "<group>"; };
+		231A961F63B97417C84C1CEE /* AccountConnectionsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AccountConnectionsView.swift"; sourceTree = "<group>"; };
+		3CFAF22D89B6A274596AD24D /* LibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LibraryView.swift"; sourceTree = "<group>"; };
+		F37F6172DA56704A8B6280E4 /* KindleSyncSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "KindleSyncSheet.swift"; sourceTree = "<group>"; };
+		093F83892622FE105E8A3CF3 /* QuotesBrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "QuotesBrowserView.swift"; sourceTree = "<group>"; };
+		9F50ED749DB105B2C9F06860 /* ArticleReaderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ArticleReaderView.swift"; sourceTree = "<group>"; };
+		62964F2A1FB39C8E5698DD69 /* AuthenticatedWebView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AuthenticatedWebView.swift"; sourceTree = "<group>"; };
+		86AF6DD6CF5FDFA1AA1617DC /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Info.plist"; sourceTree = "<group>"; };
+		E1CBDF22F28CF194B707638E /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = "Assets.xcassets"; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		63A452789875E7072AC0CC91 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		7164574267A8190BFB31A243 = {
+			isa = PBXGroup;
+			children = (
+				9EF011F9FD7043D71215462B /* Montaigne */,
+				F50DE7BE862E0E0B44EBA0CE /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		F50DE7BE862E0E0B44EBA0CE /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				7455E5B5160E71CD7ADF6766 /* Montaigne.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		9EF011F9FD7043D71215462B /* Montaigne */ = {
+			isa = PBXGroup;
+			children = (
+				1B89B6925C12ADBF6DA633DE /* App */,
+				5501B3E49AFA9A9FBE9FC84A /* Models */,
+				493018BC481EBE14742D9658 /* Resources */,
+				1867D3B65D63DB154294AE2D /* Services */,
+				C0B67C19D5B4FA9D46582BCC /* Views */,
+			);
+			path = "Montaigne";
+			sourceTree = "<group>";
+		};
+		1B89B6925C12ADBF6DA633DE /* App */ = {
+			isa = PBXGroup;
+			children = (
+				580A2AF5D46705BB5396527A /* AppTheme.swift */,
+				0640387ADF3000B794175728 /* MontaigneApp.swift */,
+				401657A2B41B10A022FA0D55 /* RootTabView.swift */,
+			);
+			path = "App";
+			sourceTree = "<group>";
+		};
+		5501B3E49AFA9A9FBE9FC84A /* Models */ = {
+			isa = PBXGroup;
+			children = (
+				6992350A7E32EB3BCBBF00AC /* Article.swift */,
+				DC968D125C2C4DD4B70612A7 /* BookReadingActivity.swift */,
+				63503D944317C9B61872DC12 /* DiaryEntry.swift */,
+				7BD3EC4AA693FF2F797A4098 /* IssuePlaylist.swift */,
+				098FA15C20A4F7A93FB6C374 /* Publication.swift */,
+				DDA7E5DFFB1A275B397E457C /* Quote.swift */,
+			);
+			path = "Models";
+			sourceTree = "<group>";
+		};
+		493018BC481EBE14742D9658 /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				E1CBDF22F28CF194B707638E /* Assets.xcassets */,
+				86AF6DD6CF5FDFA1AA1617DC /* Info.plist */,
+			);
+			path = "Resources";
+			sourceTree = "<group>";
+		};
+		1867D3B65D63DB154294AE2D /* Services */ = {
+			isa = PBXGroup;
+			children = (
+				C14423A5EE46C4AF3D947AA5 /* BookTrackerSyncService.swift */,
+				41F14EFE915A403B4EEC6CFC /* ColorExtractor.swift */,
+				66E1C7A1C8FB2E75FD1DF554 /* DefaultPublications.swift */,
+				211027B100CAD341683B4F88 /* DiaryManager.swift */,
+				360BB9C910B3DAF2AEF11A2E /* FeedService.swift */,
+				293E75F6DBC82E5786CEB0A2 /* KindleSyncService.swift */,
+				F5FE14807A56A39436AA3D6B /* OfflineDownloader.swift */,
+			);
+			path = "Services";
+			sourceTree = "<group>";
+		};
+		C0B67C19D5B4FA9D46582BCC /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				D308F770EBCB9C649F504835 /* Diary */,
+				59701CEF7B211D25C1BD29A4 /* Explore */,
+				AF9610CCF63CBD9930EBFB3F /* Library */,
+				960E5FBCEEFAD65C15D9727E /* Quotes */,
+				EE44E730EED0D24BC2CD58D9 /* Reader */,
+			);
+			path = "Views";
+			sourceTree = "<group>";
+		};
+		D308F770EBCB9C649F504835 /* Diary */ = {
+			isa = PBXGroup;
+			children = (
+				EB4EA1CD3934D37B82CA539A /* DiaryDayDetailView.swift */,
+				60EC1C4B584C0556F38A493B /* ReadingDiaryView.swift */,
+			);
+			path = "Diary";
+			sourceTree = "<group>";
+		};
+		59701CEF7B211D25C1BD29A4 /* Explore */ = {
+			isa = PBXGroup;
+			children = (
+				8A89D8F4E95A3FA6AFB1735C /* AddSourceSheet.swift */,
+				38CEB4A456BACFAC98DAD23B /* ExploreView.swift */,
+				B95A493C59F7AE9444ED000C /* IssuePlaylistView.swift */,
+			);
+			path = "Explore";
+			sourceTree = "<group>";
+		};
+		AF9610CCF63CBD9930EBFB3F /* Library */ = {
+			isa = PBXGroup;
+			children = (
+				231A961F63B97417C84C1CEE /* AccountConnectionsView.swift */,
+				3CFAF22D89B6A274596AD24D /* LibraryView.swift */,
+			);
+			path = "Library";
+			sourceTree = "<group>";
+		};
+		960E5FBCEEFAD65C15D9727E /* Quotes */ = {
+			isa = PBXGroup;
+			children = (
+				F37F6172DA56704A8B6280E4 /* KindleSyncSheet.swift */,
+				093F83892622FE105E8A3CF3 /* QuotesBrowserView.swift */,
+			);
+			path = "Quotes";
+			sourceTree = "<group>";
+		};
+		EE44E730EED0D24BC2CD58D9 /* Reader */ = {
+			isa = PBXGroup;
+			children = (
+				9F50ED749DB105B2C9F06860 /* ArticleReaderView.swift */,
+				62964F2A1FB39C8E5698DD69 /* AuthenticatedWebView.swift */,
+			);
+			path = "Reader";
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		1EC3BD51CF30F48545DEDEA6 /* Montaigne */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = FE246C5738027E001A0D5E66 /* Build configuration list for PBXNativeTarget "Montaigne" */;
+			buildPhases = (
+				41A4E6094CD5A67885CC2D9E /* Sources */,
+				63A452789875E7072AC0CC91 /* Frameworks */,
+				967AA08555C951414C79D33D /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = Montaigne;
+			productName = Montaigne;
+			productReference = 7455E5B5160E71CD7ADF6766 /* Montaigne.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		9E22AF4D34A8CAEF525B2BD2 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+			};
+			buildConfigurationList = A9BB4651C553DB2A3303E7A4 /* Build configuration list for PBXProject "Montaigne" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = 7164574267A8190BFB31A243;
+			productRefGroup = F50DE7BE862E0E0B44EBA0CE /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				1EC3BD51CF30F48545DEDEA6 /* Montaigne */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		967AA08555C951414C79D33D /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				C4387ED2696F48C82CCA104F /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		41A4E6094CD5A67885CC2D9E /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				E47EF09FEA2CE6FAB70F07A2 /* AppTheme.swift in Sources */,
+				0697273837F288B7AB39E0C6 /* MontaigneApp.swift in Sources */,
+				EA03BF4DEDDF56835E2E94C8 /* RootTabView.swift in Sources */,
+				52F2297CA9621DE3724D18EE /* Article.swift in Sources */,
+				8262EEDF52FC24898C0B0ABA /* BookReadingActivity.swift in Sources */,
+				1A2E40A574768C1B525795CC /* DiaryEntry.swift in Sources */,
+				06BE44784FAAEC87E60409F2 /* IssuePlaylist.swift in Sources */,
+				66F9DBA00B161A6975E46F35 /* Publication.swift in Sources */,
+				754E6FA6EEBBEAB30BD46DED /* Quote.swift in Sources */,
+				567254175F10E23F561794AB /* BookTrackerSyncService.swift in Sources */,
+				605245F3FE38BFB04D3CE9C5 /* ColorExtractor.swift in Sources */,
+				28AEA850B835733E26DA5A84 /* DefaultPublications.swift in Sources */,
+				49AABD569ACD3A6BB2207364 /* DiaryManager.swift in Sources */,
+				8AE9E6455C2A4A5147FA5FC0 /* FeedService.swift in Sources */,
+				4FEBA8F53A98171E9BF49695 /* KindleSyncService.swift in Sources */,
+				EBCB78ADE7E0120CD72E6E49 /* OfflineDownloader.swift in Sources */,
+				E1BAF4677074CD34E3EF20C0 /* DiaryDayDetailView.swift in Sources */,
+				6C1ABE77EBDBB7B6F6FB7EDB /* ReadingDiaryView.swift in Sources */,
+				2CC7C73D3B25A1759A4D3928 /* AddSourceSheet.swift in Sources */,
+				11E715178C75CD56A7DA887B /* ExploreView.swift in Sources */,
+				6603E1E8E03654A3507A9BC6 /* IssuePlaylistView.swift in Sources */,
+				EF1919D5D44201D8E954AAF6 /* AccountConnectionsView.swift in Sources */,
+				C1351549FC0585E3BDBFCE9F /* LibraryView.swift in Sources */,
+				B11B18D95811E4F0F5D11ECF /* KindleSyncSheet.swift in Sources */,
+				3BE63AA52D2CA345D4C6516D /* QuotesBrowserView.swift in Sources */,
+				8FF0A083E3EC9778463A224C /* ArticleReaderView.swift in Sources */,
+				D0215DEE257BC74C99A44DC3 /* AuthenticatedWebView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		7EA237A6610435013E3DB9EA /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		36F976B3F29BAABC09526B4B /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				SWIFT_COMPILATION_MODE = wholemodule;
+			};
+			name = Release;
+		};
+		77A93C8768AEBF2E66B3BBC4 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Montaigne/Resources/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.personalsoftware.montaigne;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		B69B09E9346F661E05143C86 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Montaigne/Resources/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.personalsoftware.montaigne;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		A9BB4651C553DB2A3303E7A4 /* Build configuration list for PBXProject "Montaigne" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				7EA237A6610435013E3DB9EA /* Debug */,
+				36F976B3F29BAABC09526B4B /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		FE246C5738027E001A0D5E66 /* Build configuration list for PBXNativeTarget "Montaigne" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				77A93C8768AEBF2E66B3BBC4 /* Debug */,
+				B69B09E9346F661E05143C86 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 9E22AF4D34A8CAEF525B2BD2 /* Project object */;
+}

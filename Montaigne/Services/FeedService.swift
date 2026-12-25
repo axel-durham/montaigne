@@ -1,0 +1,379 @@
+import Foundation
+import SwiftData
+
+/// Parsed feed item extracted from RSS 2.0 or Atom XML feeds.
+struct ParsedFeedItem: Sendable {
+    var title: String
+    var url: String
+    var author: String
+    var excerpt: String
+    var fullHTML: String?
+    var imageURL: String?
+    var publishedAt: Date?
+}
+
+/// Fetches RSS/Atom feeds for Substacks, The Atlantic, NYT, and literary magazines,
+/// grouping recent articles into issue-style playlists.
+@MainActor
+final class FeedService: ObservableObject {
+    static let shared = FeedService()
+
+    @Published var isRefreshing = false
+    @Published var lastErrorMessage: String?
+
+    func refreshAll(publications: [Publication], in context: ModelContext) async {
+        guard !isRefreshing else { return }
+        isRefreshing = true
+        lastErrorMessage = nil
+        defer { isRefreshing = false }
+
+        for publication in publications {
+            await refresh(publication: publication, in: context)
+        }
+    }
+
+    func refresh(publication: Publication, in context: ModelContext) async {
+        guard let url = URL(string: publication.feedURL) else { return }
+        do {
+            var request = URLRequest(url: url)
+            request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
+            request.timeoutInterval = 18
+
+            let (data, response) = try await URLSession.shared.data(for: request)
+            if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                return
+            }
+
+            let items = RSSFeedParser.parse(data: data)
+            guard !items.isEmpty else { return }
+
+            let calendar = Calendar.current
+            let now = Date()
+            let issueDate = items.first?.publishedAt ?? now
+            let comps = calendar.dateComponents([.year, .month], from: issueDate)
+            let issueKey = "\(publication.id.uuidString)-\(comps.year ?? 2026)-\(comps.month ?? 1)"
+
+            let issueTitle: String
+            switch publication.category {
+            case .substack:
+                issueTitle = "\(publication.name) · Recent Posts"
+            case .newspaper:
+                issueTitle = "\(publication.name) · \(DateFormatters.monthYear.string(from: issueDate))"
+            case .magazine, .literary:
+                issueTitle = "\(publication.name) · \(DateFormatters.monthYear.string(from: issueDate)) Issue"
+            }
+
+            let existingIssue = publication.issues.first { $0.issueKey == issueKey }
+            let issue: IssuePlaylist
+            if let existingIssue {
+                issue = existingIssue
+            } else {
+                issue = IssuePlaylist(
+                    title: issueTitle,
+                    subtitle: "\(items.count) pieces",
+                    issueKey: issueKey,
+                    publishedAt: issueDate,
+                    coverImageURL: items.compactMap(\.imageURL).first,
+                    accentHex: publication.accentHex,
+                    isSavedToLibrary: false,
+                    publication: publication
+                )
+                context.insert(issue)
+                publication.issues.append(issue)
+                publication.hasUnviewedIssue = true
+            }
+
+            let existingURLs = Set(issue.articles.map(\.url))
+            var addedAny = false
+
+            for (index, item) in items.prefix(25).enumerated() {
+                guard !item.url.isEmpty, !existingURLs.contains(item.url) else { continue }
+
+                let plainText = item.fullHTML.map { Self.stripHTML($0) }
+                let wordCount = plainText?.split(whereSeparator: \.isWhitespace).count ?? 0
+                let hasSubstantialBody = wordCount > 180
+                let estimatedMinutes = max(3, min(45, wordCount > 0 ? wordCount / 220 : 8))
+
+                let article = Article(
+                    url: item.url,
+                    title: item.title,
+                    author: item.author,
+                    publicationName: publication.name,
+                    excerpt: item.excerpt,
+                    coverImageURL: item.imageURL,
+                    keyColorHex: publication.accentHex,
+                    publishedAt: item.publishedAt,
+                    orderInIssue: index,
+                    estimatedMinutes: estimatedMinutes,
+                    offlineState: hasSubstantialBody ? .downloaded : .notDownloaded,
+                    cachedReaderHTML: hasSubstantialBody ? item.fullHTML : nil,
+                    cachedPlainText: hasSubstantialBody ? plainText : nil,
+                    issue: issue
+                )
+                if hasSubstantialBody {
+                    article.downloadedAt = Date()
+                }
+
+                context.insert(article)
+                issue.articles.append(article)
+                addedAny = true
+
+                if let cover = item.imageURL {
+                    if issue.coverImageURL == nil {
+                        issue.coverImageURL = cover
+                    }
+                    Task {
+                        let palette = await ColorExtractor.shared.palette(
+                            forImageURL: cover,
+                            fallbackHex: publication.accentHex
+                        )
+                        await MainActor.run {
+                            article.keyColorHex = palette.primaryHex
+                            article.secondaryColorHex = palette.secondaryHex
+                        }
+                    }
+                }
+            }
+
+            if addedAny {
+                issue.subtitle = "\(issue.articles.count) pieces"
+                publication.hasUnviewedIssue = true
+            }
+            publication.lastRefreshedAt = now
+            try? context.save()
+        } catch {
+            lastErrorMessage = "Could not refresh \(publication.name): \(error.localizedDescription)"
+        }
+    }
+
+    /// Normalizes a user-entered Substack handle or URL (e.g. "personalcanon", "astralcodexten.substack.com",
+    /// or custom domain "https://www.personalcanon.com") into a feed URL + display name.
+    static func normalizeSubstackInput(_ raw: String) -> (name: String, homeURL: String, feedURL: String)? {
+        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return nil }
+
+        if cleaned.hasPrefix("@") {
+            cleaned.removeFirst()
+        }
+
+        if !cleaned.contains(".") && !cleaned.contains("/") {
+            let slug = cleaned.lowercased()
+            return (
+                name: slug.capitalized,
+                homeURL: "https://\(slug).substack.com",
+                feedURL: "https://\(slug).substack.com/feed"
+            )
+        }
+
+        if !cleaned.hasPrefix("http://") && !cleaned.hasPrefix("https://") {
+            cleaned = "https://" + cleaned
+        }
+
+        guard let url = URL(string: cleaned), let host = url.host else { return nil }
+        let base = "https://\(host)"
+        let feed = cleaned.hasSuffix("/feed") ? cleaned : "\(base)/feed"
+        let displayName = host
+            .replacingOccurrences(of: "www.", with: "")
+            .replacingOccurrences(of: ".substack.com", with: "")
+            .replacingOccurrences(of: ".com", with: "")
+            .capitalized
+        return (name: displayName, homeURL: base, feedURL: feed)
+    }
+
+    static func stripHTML(_ html: String) -> String {
+        var text = html
+            .replacingOccurrences(of: "(?i)<br\\s*/?>", with: "\n", options: .regularExpression)
+            .replacingOccurrences(of: "(?i)</p>", with: "\n\n", options: .regularExpression)
+            .replacingOccurrences(of: "(?i)</blockquote>", with: "\n\n", options: .regularExpression)
+            .replacingOccurrences(of: "(?i)</h[1-6]>", with: "\n\n", options: .regularExpression)
+            .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+
+        let entities: [(String, String)] = [
+            ("&nbsp;", " "), ("&amp;", "&"), ("&quot;", "\""),
+            ("&#39;", "'"), ("&apos;", "'"), ("&rsquo;", "’"),
+            ("&lsquo;", "‘"), ("&ldquo;", "“"), ("&rdquo;", "”"),
+            ("&mdash;", "—"), ("&ndash;", "–"), ("&hellip;", "…"),
+            ("&lt;", "<"), ("&gt;", ">")
+        ]
+        for (entity, replacement) in entities {
+            text = text.replacingOccurrences(of: entity, with: replacement)
+        }
+
+        let paragraphs = text
+            .components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        return paragraphs.joined(separator: "\n\n")
+    }
+}
+
+/// Lightweight, dependency-free RSS 2.0 & Atom parser using Foundation's XMLParser.
+final class RSSFeedParser: NSObject, XMLParserDelegate {
+    private var items: [ParsedFeedItem] = []
+    private var insideItem = false
+    private var currentElement = ""
+
+    private var title = ""
+    private var link = ""
+    private var author = ""
+    private var summary = ""
+    private var contentEncoded = ""
+    private var imageURL = ""
+    private var pubDateString = ""
+
+    static func parse(data: Data) -> [ParsedFeedItem] {
+        let parserDelegate = RSSFeedParser()
+        let parser = XMLParser(data: data)
+        parser.delegate = parserDelegate
+        parser.parse()
+        return parserDelegate.items
+    }
+
+    func parser(
+        _ parser: XMLParser,
+        didStartElement elementName: String,
+        namespaceURI: String?,
+        qualifiedName qName: String?,
+        attributes attributeDict: [String: String] = [:]
+    ) {
+        let lower = elementName.lowercased()
+        currentElement = lower
+
+        if lower == "item" || lower == "entry" {
+            insideItem = true
+            title = ""
+            link = ""
+            author = ""
+            summary = ""
+            contentEncoded = ""
+            imageURL = ""
+            pubDateString = ""
+        } else if insideItem {
+            if lower == "link", let href = attributeDict["href"], link.isEmpty {
+                let rel = attributeDict["rel"] ?? "alternate"
+                if rel == "alternate" || rel.isEmpty {
+                    link = href
+                }
+            }
+            if (lower == "enclosure" || lower == "media:content" || lower == "media:thumbnail"),
+               let url = attributeDict["url"], imageURL.isEmpty {
+                let type = attributeDict["type"] ?? ""
+                if type.isEmpty || type.hasPrefix("image/") || lower.contains("media:") {
+                    imageURL = url
+                }
+            }
+        }
+    }
+
+    func parser(_ parser: XMLParser, foundCharacters string: String) {
+        guard insideItem else { return }
+        switch currentElement {
+        case "title":
+            title += string
+        case "link":
+            if link.isEmpty || !link.hasPrefix("http") {
+                link += string
+            }
+        case "dc:creator", "author", "name":
+            author += string
+        case "description", "summary":
+            summary += string
+        case "content:encoded", "content":
+            contentEncoded += string
+        case "pubdate", "published", "updated":
+            pubDateString += string
+        default:
+            break
+        }
+    }
+
+    func parser(_ parser: XMLParser, foundCDATA CDATABlock: Data) {
+        guard insideItem, let str = String(data: CDATABlock, encoding: .utf8) else { return }
+        switch currentElement {
+        case "title":
+            title += str
+        case "description", "summary":
+            summary += str
+        case "content:encoded", "content":
+            contentEncoded += str
+        case "dc:creator", "author":
+            author += str
+        default:
+            break
+        }
+    }
+
+    func parser(
+        _ parser: XMLParser,
+        didEndElement elementName: String,
+        namespaceURI: String?,
+        qualifiedName qName: String?
+    ) {
+        let lower = elementName.lowercased()
+        if lower == "item" || lower == "entry" {
+            insideItem = false
+
+            let cleanTitle = FeedService.stripHTML(title).trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanLink = link.trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawBody = contentEncoded.isEmpty ? summary : contentEncoded
+            if imageURL.isEmpty {
+                imageURL = Self.extractFirstImageURL(from: rawBody) ?? ""
+            }
+            let cleanExcerpt = String(FeedService.stripHTML(summary.isEmpty ? rawBody : summary).prefix(220))
+            let parsedDate = Self.parseDate(pubDateString.trimmingCharacters(in: .whitespacesAndNewlines))
+
+            if !cleanTitle.isEmpty && !cleanLink.isEmpty {
+                items.append(
+                    ParsedFeedItem(
+                        title: cleanTitle,
+                        url: cleanLink,
+                        author: author.trimmingCharacters(in: .whitespacesAndNewlines),
+                        excerpt: cleanExcerpt,
+                        fullHTML: rawBody.isEmpty ? nil : rawBody,
+                        imageURL: imageURL.isEmpty ? nil : imageURL,
+                        publishedAt: parsedDate
+                    )
+                )
+            }
+        }
+        currentElement = ""
+    }
+
+    private static func extractFirstImageURL(from html: String) -> String? {
+        let pattern = #"<img[^>]+src=["']([^"']+)["']"#
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else {
+            return nil
+        }
+        let range = NSRange(html.startIndex..., in: html)
+        guard let match = regex.firstMatch(in: html, options: [], range: range),
+              let urlRange = Range(match.range(at: 1), in: html) else {
+            return nil
+        }
+        let candidate = String(html[urlRange])
+        return candidate.hasPrefix("http") ? candidate : nil
+    }
+
+    private static func parseDate(_ raw: String) -> Date? {
+        guard !raw.isEmpty else { return nil }
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = iso.date(from: raw) { return d }
+        iso.formatOptions = [.withInternetDateTime]
+        if let d = iso.date(from: raw) { return d }
+
+        let formats = [
+            "EEE, dd MMM yyyy HH:mm:ss Z",
+            "EEE, d MMM yyyy HH:mm:ss Z",
+            "EEE, dd MMM yyyy HH:mm:ss zzz",
+            "yyyy-MM-dd'T'HH:mm:ssZ",
+            "yyyy-MM-dd HH:mm:ss"
+        ]
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        for fmt in formats {
+            formatter.dateFormat = fmt
+            if let d = formatter.date(from: raw) { return d }
+        }
+        return nil
+    }
+}
