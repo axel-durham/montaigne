@@ -21,6 +21,7 @@ final class Publication {
     var loginURL: String?
     var accentHex: String
     var iconSystemName: String
+    var logoImageURL: String?
     var requiresSubscription: Bool
     var lastRefreshedAt: Date?
     var hasUnviewedIssue: Bool
@@ -34,6 +35,20 @@ final class Publication {
         set { categoryRaw = newValue.rawValue }
     }
 
+    /// Best available avatar URL for the publication: prefers the publication's own logo
+    /// (from Substack API or RSS `<image><url>`), falling back to a crisp 128px favicon.
+    var resolvedAvatarURL: URL? {
+        if let logo = logoImageURL, !logo.isEmpty,
+           !logo.lowercased().contains("nyt_logo_rss"),
+           !logo.lowercased().contains("250x40"),
+           let url = URL(string: logo) {
+            return url
+        }
+        let host = URL(string: homeURL)?.host ?? URL(string: feedURL)?.host
+        guard let host, !host.isEmpty else { return nil }
+        return URL(string: "https://www.google.com/s2/favicons?domain=\(host)&sz=128")
+    }
+
     init(
         id: UUID = UUID(),
         name: String,
@@ -44,6 +59,7 @@ final class Publication {
         loginURL: String? = nil,
         accentHex: String = "#8C5A3C",
         iconSystemName: String = "book.pages",
+        logoImageURL: String? = nil,
         requiresSubscription: Bool = false,
         hasUnviewedIssue: Bool = true,
         sortOrder: Int = 0
@@ -57,6 +73,7 @@ final class Publication {
         self.loginURL = loginURL
         self.accentHex = accentHex
         self.iconSystemName = iconSystemName
+        self.logoImageURL = logoImageURL
         self.requiresSubscription = requiresSubscription
         self.hasUnviewedIssue = hasUnviewedIssue
         self.sortOrder = sortOrder

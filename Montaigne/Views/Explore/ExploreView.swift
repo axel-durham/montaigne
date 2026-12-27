@@ -69,8 +69,8 @@ struct ExploreView: View {
             .refreshable {
                 await feedService.refreshAll(publications: publications, in: modelContext)
             }
-            .task {
-                if issues.isEmpty && !publications.isEmpty {
+            .task(id: publications.count) {
+                if issues.isEmpty && !publications.isEmpty && !feedService.isRefreshing {
                     await feedService.refreshAll(publications: publications, in: modelContext)
                 }
             }
@@ -240,10 +240,26 @@ struct ExploreView: View {
                                         .fill(Color(hex: pub.accentHex).opacity(0.16))
                                         .frame(width: 58, height: 58)
                                         .overlay {
-                                            Image(systemName: pub.iconSystemName)
-                                                .font(.title3)
-                                                .foregroundStyle(Color(hex: pub.accentHex))
+                                            if let avatarURL = pub.resolvedAvatarURL {
+                                                AsyncImage(url: avatarURL) { phase in
+                                                    switch phase {
+                                                    case .success(let image):
+                                                        image
+                                                            .resizable()
+                                                            .scaledToFill()
+                                                    default:
+                                                        Image(systemName: pub.iconSystemName)
+                                                            .font(.title3)
+                                                            .foregroundStyle(Color(hex: pub.accentHex))
+                                                    }
+                                                }
+                                            } else {
+                                                Image(systemName: pub.iconSystemName)
+                                                    .font(.title3)
+                                                    .foregroundStyle(Color(hex: pub.accentHex))
+                                            }
                                         }
+                                        .clipShape(Circle())
                                 }
 
                                 Text(pub.shortName)
@@ -304,10 +320,23 @@ struct ExploreView: View {
 
             if issues.isEmpty {
                 VStack(spacing: 10) {
-                    ProgressView()
-                    Text("Fetching latest issues from your publications…")
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.secondaryInk)
+                    if feedService.isRefreshing {
+                        ProgressView()
+                        Text("Fetching latest issues from your publications…")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.secondaryInk)
+                    } else {
+                        Text("No issues loaded yet.")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.secondaryInk)
+                        Button("Refresh Now") {
+                            Task {
+                                await feedService.refreshAll(publications: publications, in: modelContext)
+                            }
+                        }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.bordered)
+                    }
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 36)
@@ -320,6 +349,14 @@ struct ExploreView: View {
                             issueCard(issue)
                         }
                         .buttonStyle(.plain)
+                        .contextMenu {
+                            Button(role: .destructive) {
+                                DefaultPublications.deleteIssue(issue, in: modelContext)
+                                try? modelContext.save()
+                            } label: {
+                                Label("Remove Issue", systemImage: "trash")
+                            }
+                        }
                     }
                 }
                 .padding(.horizontal, 20)
@@ -376,19 +413,8 @@ struct ExploreView: View {
     }
 
     private func coverThumbnail(urlString: String?, accentHex: String) -> some View {
-        Group {
-            if let urlString, let url = URL(string: urlString) {
-                AsyncImage(url: url) { phase in
-                    switch phase {
-                    case .success(let image):
-                        image.resizable().aspectRatio(contentMode: .fill)
-                    default:
-                        fallbackCover(accentHex: accentHex)
-                    }
-                }
-            } else {
-                fallbackCover(accentHex: accentHex)
-            }
+        MontaigneCoverImage(urlString: urlString) {
+            fallbackCover(accentHex: accentHex)
         }
     }
 
@@ -407,8 +433,14 @@ struct ExploreView: View {
 
 private struct PublicationEmptyIssueView: View {
     @Environment(\.modelContext) private var modelContext
+    @ObservedObject private var flipsterImporter = FlipsterImportService.shared
     let publication: Publication
     @State private var isLoading = false
+    @State private var showingSFPL = false
+
+    private var usesSFPL: Bool {
+        publication.feedURL.isEmpty
+    }
 
     var body: some View {
         VStack(spacing: 16) {
@@ -417,26 +449,56 @@ private struct PublicationEmptyIssueView: View {
                 .foregroundStyle(Color(hex: publication.accentHex))
             Text(publication.name)
                 .font(AppTheme.serifTitle(24))
-            Text("No issue playlist fetched yet.")
+            Text(usesSFPL ? "Pull the latest offline issue with your SFPL Flipster card." : "No issue playlist fetched yet.")
                 .foregroundStyle(AppTheme.secondaryInk)
+                .multilineTextAlignment(.center)
 
-            Button {
-                Task {
-                    isLoading = true
-                    await FeedService.shared.refresh(publication: publication, in: modelContext)
-                    isLoading = false
+            if usesSFPL && (flipsterImporter.isImporting || !flipsterImporter.statusMessage.isEmpty) {
+                Text(flipsterImporter.statusMessage.isEmpty ? "Connecting to SFPL Flipster…" : flipsterImporter.statusMessage)
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.secondaryInk)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 24)
+            }
+
+            HStack(spacing: 12) {
+                Button {
+                    if usesSFPL {
+                        if SFPLKeychainStore.hasCredentials {
+                            flipsterImporter.startPull(magazineName: publication.name, in: modelContext)
+                        } else {
+                            showingSFPL = true
+                        }
+                    } else {
+                        Task {
+                            isLoading = true
+                            await FeedService.shared.refresh(publication: publication, in: modelContext)
+                            isLoading = false
+                        }
+                    }
+                } label: {
+                    if isLoading || (usesSFPL && flipsterImporter.isImporting) {
+                        ProgressView()
+                    } else {
+                        Text(usesSFPL ? "Pull Latest Issue via SFPL" : "Fetch Latest Issue")
+                    }
                 }
-            } label: {
-                if isLoading {
-                    ProgressView()
-                } else {
-                    Text("Fetch Latest Issue")
+                .buttonStyle(.borderedProminent)
+                .tint(Color(hex: publication.accentHex))
+                .disabled(isLoading || (usesSFPL && flipsterImporter.isImporting))
+
+                if usesSFPL && flipsterImporter.isImporting {
+                    Button("Cancel", role: .destructive) {
+                        flipsterImporter.cancelPull()
+                    }
+                    .buttonStyle(.bordered)
                 }
             }
-            .buttonStyle(.borderedProminent)
-            .tint(Color(hex: publication.accentHex))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(AppTheme.paperBackground)
+        .sheet(isPresented: $showingSFPL) {
+            SFPLLibrarySheet(initialMode: .autoSync)
+        }
     }
 }

@@ -10,12 +10,15 @@ struct ArticleReaderView: View {
     @Environment(\.modelContext) private var modelContext
     @Bindable var article: Article
 
+    private struct QuoteDraft: Identifiable {
+        let id = UUID()
+        let text: String
+    }
+
     @State private var useWebView: Bool = false
     @State private var fontSize: CGFloat = 18
     @State private var selectedWebQuote: String = ""
-    @State private var quoteDraftText: String = ""
-    @State private var quoteDraftNote: String = ""
-    @State private var showingQuoteComposer = false
+    @State private var activeQuoteDraft: QuoteDraft?
     @State private var showingSavedQuotesSheet = false
     @State private var liveWebView: WKWebView?
     @State private var toastMessage: String?
@@ -33,9 +36,7 @@ struct ArticleReaderView: View {
 
             if !selectedWebQuote.isEmpty && (useWebView || !article.isAvailableOffline) {
                 Button {
-                    quoteDraftText = selectedWebQuote
-                    quoteDraftNote = ""
-                    showingQuoteComposer = true
+                    activeQuoteDraft = QuoteDraft(text: selectedWebQuote)
                 } label: {
                     Label("Save Quote", systemImage: "quote.opening")
                         .font(.subheadline.weight(.semibold))
@@ -128,9 +129,7 @@ struct ArticleReaderView: View {
                     Divider()
 
                     Button {
-                        quoteDraftText = ""
-                        quoteDraftNote = ""
-                        showingQuoteComposer = true
+                        activeQuoteDraft = QuoteDraft(text: "")
                     } label: {
                         Label("Add Quote Manually", systemImage: "plus.bubble")
                     }
@@ -171,8 +170,14 @@ struct ArticleReaderView: View {
         .onDisappear {
             try? modelContext.save()
         }
-        .sheet(isPresented: $showingQuoteComposer) {
-            quoteComposerSheet
+        .sheet(item: $activeQuoteDraft) { draft in
+            QuoteComposerSheet(
+                initialText: draft.text,
+                sourceTitle: article.title,
+                onSave: { text, note in
+                    saveQuote(text: text, note: note)
+                }
+            )
         }
         .sheet(isPresented: $showingSavedQuotesSheet) {
             articleQuotesSheet
@@ -214,16 +219,12 @@ struct ArticleReaderView: View {
                         .foregroundStyle(AppTheme.secondaryInk)
                     }
 
-                    if let coverURL = article.coverImageURL, let url = URL(string: coverURL) {
-                        AsyncImage(url: url) { phase in
-                            if case .success(let image) = phase {
-                                image
-                                    .resizable()
-                                    .aspectRatio(contentMode: .fill)
-                                    .frame(maxHeight: 230)
-                                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                            }
+                    if let coverURL = article.coverImageURL, !coverURL.isEmpty {
+                        MontaigneCoverImage(urlString: coverURL) {
+                            EmptyView()
                         }
+                        .frame(maxHeight: 230)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
                     }
 
                     Text("Tip: tap any paragraph to save it as a quote in your Reading Diary.")
@@ -238,17 +239,12 @@ struct ArticleReaderView: View {
                     // instead of firing on every paragraph immediately on open.
                     LazyVStack(alignment: .leading, spacing: 20) {
                         ForEach(Array(paragraphs.enumerated()), id: \.offset) { index, paragraph in
-                            Text(paragraph)
-                                .font(AppTheme.serifBody(fontSize))
-                                .lineSpacing(7)
-                                .foregroundStyle(AppTheme.primaryInk)
+                            readerParagraphView(paragraph)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .contentShape(Rectangle())
                                 .id(index)
                                 .onTapGesture {
-                                    quoteDraftText = paragraph
-                                    quoteDraftNote = ""
-                                    showingQuoteComposer = true
+                                    activeQuoteDraft = QuoteDraft(text: paragraph)
                                 }
                                 .onAppear {
                                     guard didRestoreReaderScroll, paragraphs.count > 1 else { return }
@@ -309,6 +305,63 @@ struct ArticleReaderView: View {
         }
     }
 
+    @ViewBuilder
+    private func readerParagraphView(_ paragraph: String) -> some View {
+        let trimmed = paragraph.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasLetters = trimmed.unicodeScalars.contains { CharacterSet.letters.contains($0) }
+        let isDinkus = trimmed == "♦" || trimmed == "* * *" || trimmed == "✦" || trimmed == "• •" || trimmed == "•" || trimmed == "• • •"
+        let isByline = trimmed.hasPrefix("BY ") && trimmed.count <= 52
+        let isSectionHeader = hasLetters && trimmed == trimmed.uppercased() && trimmed.count >= 3 && trimmed.count <= 68 && !trimmed.contains("|")
+        let deptSplit: (String, String)? = {
+            guard let pipeIdx = trimmed.firstIndex(of: "|") else { return nil }
+            let prefix = String(trimmed[..<pipeIdx]).trimmingCharacters(in: .whitespaces)
+            let rest = String(trimmed[trimmed.index(after: pipeIdx)...]).trimmingCharacters(in: .whitespaces)
+            guard !prefix.isEmpty, prefix.count <= 28, prefix == prefix.uppercased(), !rest.isEmpty else { return nil }
+            return (prefix, rest)
+        }()
+
+        if isDinkus {
+            Text(trimmed)
+                .font(.subheadline)
+                .foregroundStyle(Color(hex: article.keyColorHex))
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.vertical, 6)
+        } else if isByline {
+            Text(trimmed)
+                .font(.caption.weight(.semibold))
+                .tracking(1.1)
+                .foregroundStyle(AppTheme.secondaryInk)
+                .padding(.bottom, 4)
+        } else if isSectionHeader {
+            VStack(alignment: .leading, spacing: 6) {
+                Divider().padding(.top, 8)
+                Text(trimmed)
+                    .font(.system(size: max(13, fontSize - 4), weight: .semibold, design: .serif))
+                    .tracking(1.2)
+                    .foregroundStyle(Color(hex: article.keyColorHex))
+            }
+            .padding(.top, 4)
+        } else if let (dept, body) = deptSplit {
+            VStack(alignment: .leading, spacing: 8) {
+                Divider().padding(.top, 8)
+                Text(dept)
+                    .font(.caption.weight(.bold))
+                    .tracking(1.3)
+                    .foregroundStyle(Color(hex: article.keyColorHex))
+                Text(body)
+                    .font(AppTheme.serifBody(fontSize))
+                    .lineSpacing(7)
+                    .foregroundStyle(AppTheme.primaryInk)
+            }
+            .padding(.top, 2)
+        } else {
+            Text(trimmed)
+                .font(AppTheme.serifBody(fontSize))
+                .lineSpacing(7)
+                .foregroundStyle(AppTheme.primaryInk)
+        }
+    }
+
     // MARK: - Authenticated Web Reader
 
     private var webReaderBody: some View {
@@ -360,48 +413,7 @@ struct ArticleReaderView: View {
         }
     }
 
-    // MARK: - Quote Composer & Article Quotes Sheets
-
-    private var quoteComposerSheet: some View {
-        NavigationStack {
-            Form {
-                Section("Passage") {
-                    TextEditor(text: $quoteDraftText)
-                        .font(AppTheme.serifBody(16))
-                        .frame(minHeight: 130)
-                }
-
-                Section("Marginalia (Optional)") {
-                    TextField("Why did this line stay with you?", text: $quoteDraftNote, axis: .vertical)
-                        .lineLimit(2...5)
-                }
-
-                Section {
-                    HStack {
-                        Text("Source")
-                        Spacer()
-                        Text(article.title)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                }
-            }
-            .navigationTitle("Save Quote")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { showingQuoteComposer = false }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
-                        saveCurrentQuote()
-                    }
-                    .disabled(quoteDraftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-        }
-        .presentationDetents([.medium, .large])
-    }
+    // MARK: - Article Quotes Sheet
 
     private var articleQuotesSheet: some View {
         NavigationStack {
@@ -452,15 +464,15 @@ struct ArticleReaderView: View {
 
     // MARK: - Actions
 
-    private func saveCurrentQuote() {
-        let trimmed = quoteDraftText.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func saveQuote(text: String, note: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
         let kind: QuoteSourceKind = (article.issue?.publication?.category == .substack) ? .substack : .article
         let effectiveCover = article.coverImageURL ?? article.issue?.coverImageURL
         let quote = Quote(
             text: trimmed,
-            note: quoteDraftNote,
+            note: note,
             sourceTitle: article.title,
             sourceAuthor: article.author,
             publicationName: article.publicationName,
@@ -478,9 +490,10 @@ struct ArticleReaderView: View {
 
         DiaryManager.recordQuoteSaved(quote, in: modelContext)
         try? modelContext.save()
+        NotionSyncService.shared.autoSyncNewQuotesIfEnabled(in: modelContext)
 
         selectedWebQuote = ""
-        showingQuoteComposer = false
+        activeQuoteDraft = nil
         showToast("Saved quote to your Reading Diary")
     }
 
@@ -548,5 +561,63 @@ struct ArticleReaderView: View {
                 withAnimation { toastMessage = nil }
             }
         }
+    }
+}
+
+private struct QuoteComposerSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    let sourceTitle: String
+    let onSave: (String, String) -> Void
+
+    @State private var text: String
+    @State private var note: String = ""
+
+    init(initialText: String, sourceTitle: String, onSave: @escaping (String, String) -> Void) {
+        self.sourceTitle = sourceTitle
+        self.onSave = onSave
+        _text = State(initialValue: initialText)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Passage") {
+                    TextEditor(text: $text)
+                        .font(AppTheme.serifBody(16))
+                        .frame(minHeight: 130)
+                }
+
+                Section("Marginalia (Optional)") {
+                    TextField("Why did this line stay with you?", text: $note, axis: .vertical)
+                        .lineLimit(2...5)
+                }
+
+                Section {
+                    HStack {
+                        Text("Source")
+                        Spacer()
+                        Text(sourceTitle)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+            }
+            .navigationTitle("Save Quote")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        onSave(text, note)
+                        dismiss()
+                    }
+                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 }

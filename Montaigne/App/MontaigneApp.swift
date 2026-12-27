@@ -20,6 +20,10 @@ struct MontaigneApp: App {
             self.modelContainer = container
             Task { @MainActor in
                 DefaultPublications.seedIfNeeded(in: container.mainContext)
+                DefaultPublications.migrateLegacyNewYorkerIfNeeded(in: container.mainContext)
+                if KindleSyncService.shared.cleanKindlePartialNotes(in: container.mainContext) > 0 {
+                    try? container.mainContext.save()
+                }
             }
         } catch {
             fatalError("Failed to initialize Montaigne SwiftData container: \(error)")

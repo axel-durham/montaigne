@@ -102,3 +102,81 @@ enum DateFormatters {
         return f
     }()
 }
+
+/// Resolves locally cached cover images (e.g. SFPL Flipster PDF covers in `Documents/Covers/`)
+/// reliably even if iOS rotates the app's sandbox container UUID across Xcode rebuilds or app updates.
+enum LocalCoverStore {
+    static func resolveLocalFileURL(from urlString: String?) -> URL? {
+        guard let urlString, !urlString.isEmpty else { return nil }
+        if urlString.hasPrefix("http://") || urlString.hasPrefix("https://") {
+            return nil
+        }
+
+        if let url = URL(string: urlString), url.isFileURL {
+            if FileManager.default.fileExists(atPath: url.path) {
+                return url
+            }
+            let filename = url.lastPathComponent
+            if !filename.isEmpty,
+               let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
+                let relocated = docs.appendingPathComponent("Covers", isDirectory: true).appendingPathComponent(filename)
+                if FileManager.default.fileExists(atPath: relocated.path) {
+                    return relocated
+                }
+            }
+        }
+
+        // Bare filename fallback
+        if !urlString.contains("://"),
+           let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
+            let direct = docs.appendingPathComponent("Covers", isDirectory: true).appendingPathComponent(urlString)
+            if FileManager.default.fileExists(atPath: direct.path) {
+                return direct
+            }
+        }
+        return nil
+    }
+
+    static func loadLocalImage(from urlString: String?) -> UIImage? {
+        guard let fileURL = resolveLocalFileURL(from: urlString) else { return nil }
+        return UIImage(contentsOfFile: fileURL.path)
+    }
+}
+
+/// Renders both local `file://` covers (synchronously via `UIImage`, surviving container UUID changes)
+/// and remote `https://` covers (via `AsyncImage`).
+struct MontaigneCoverImage<Placeholder: View>: View {
+    let urlString: String?
+    let contentMode: ContentMode
+    @ViewBuilder let placeholder: () -> Placeholder
+
+    init(
+        urlString: String?,
+        contentMode: ContentMode = .fill,
+        @ViewBuilder placeholder: @escaping () -> Placeholder
+    ) {
+        self.urlString = urlString
+        self.contentMode = contentMode
+        self.placeholder = placeholder
+    }
+
+    var body: some View {
+        if let localImage = LocalCoverStore.loadLocalImage(from: urlString) {
+            Image(uiImage: localImage)
+                .resizable()
+                .aspectRatio(contentMode: contentMode)
+        } else if let urlString, let url = URL(string: urlString), !url.isFileURL {
+            AsyncImage(url: url) { phase in
+                if case .success(let image) = phase {
+                    image
+                        .resizable()
+                        .aspectRatio(contentMode: contentMode)
+                } else {
+                    placeholder()
+                }
+            }
+        } else {
+            placeholder()
+        }
+    }
+}

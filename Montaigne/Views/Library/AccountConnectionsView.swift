@@ -1,27 +1,22 @@
 import SwiftData
 import SwiftUI
-import UniformTypeIdentifiers
 
-/// Central Connections & Sync Hub:
-/// - Sign into Substack, The Atlantic, The New York Times, and literary magazines once (shared WKWebView cookies)
-/// - Open Kindle Notebook & Kindle Reading Insights sync
-/// - Connect Goodreads (live RSS shelves + CSV import)
-/// - Import Margins (Book Tracker CSV + Margins Markdown highlights)
+/// Central Accounts & Sync Hub:
+/// - Substack sign-in & automatic subscription sync
+/// - Unified Kindle hub (live progress, highlights, Reading Days, file imports & maintenance)
+/// - Magazine subscriber logins (shared WKWebView cookie store for reading & offline downloads)
 struct AccountConnectionsView: View {
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.modelContext) private var modelContext
 
-    @ObservedObject private var bookSync = BookTrackerSyncService.shared
     @ObservedObject private var kindleSync = KindleSyncService.shared
     @ObservedObject private var substackSync = SubstackSyncService.shared
-
-    @AppStorage("montaigne_goodreads_user_id") private var goodreadsInput: String = ""
+    @ObservedObject private var notionSync = NotionSyncService.shared
 
     @State private var activeSignInTarget: SignInTarget?
     @State private var showingSubstackSyncSheet = false
     @State private var showingKindleSyncSheet = false
-    @State private var importKind: ImportKind?
-    @State private var showingFileImporter = false
+    @State private var showingSFPLSheet = false
+    @State private var showingNotionSheet = false
 
     struct SignInTarget: Identifiable {
         let id = UUID()
@@ -30,13 +25,6 @@ struct AccountConnectionsView: View {
         let icon: String
         let colorHex: String
         let url: URL
-    }
-
-    enum ImportKind {
-        case kindleSessionsCSV
-        case goodreadsCSV
-        case marginsCSV
-        case marginsMarkdown
     }
 
     private let subscriptionTargets: [SignInTarget] = [
@@ -53,13 +41,6 @@ struct AccountConnectionsView: View {
             icon: "newspaper",
             colorHex: "#2A2B2E",
             url: URL(string: "https://myaccount.nytimes.com/auth/login")!
-        ),
-        SignInTarget(
-            name: "The New Yorker",
-            subtitle: "Sign in for weekly magazine issues",
-            icon: "eyeglasses",
-            colorHex: "#5C4033",
-            url: URL(string: "https://www.newyorker.com/auth/login")!
         ),
         SignInTarget(
             name: "The Paris Review",
@@ -80,7 +61,7 @@ struct AccountConnectionsView: View {
     var body: some View {
         NavigationStack {
             List {
-                // MARK: Substack Sync (Sign-in + Auto-Import Subscriptions)
+                // MARK: Substack
                 Section {
                     Button {
                         showingSubstackSyncSheet = true
@@ -97,7 +78,7 @@ struct AccountConnectionsView: View {
                                 Text("Substack Sign-In & Subscriptions")
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(AppTheme.primaryInk)
-                                Text("Sign in once to pull all your subscribed newsletters")
+                                Text("Pull your subscribed newsletters & unlock paid posts")
                                     .font(.caption)
                                     .foregroundStyle(AppTheme.secondaryInk)
                             }
@@ -115,11 +96,9 @@ struct AccountConnectionsView: View {
                     }
                 } header: {
                     Text("Substack")
-                } footer: {
-                    Text("Pulls your free & paid Substack subscriptions into Explore and reuses your session to read and download subscriber-only posts.")
                 }
 
-                // MARK: Kindle Sync (Highlights + Reading Insights)
+                // MARK: Kindle
                 Section {
                     Button {
                         showingKindleSyncSheet = true
@@ -133,10 +112,10 @@ struct AccountConnectionsView: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 9))
 
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("Kindle Highlights & Reading Diary")
+                                Text("Kindle Sync & Tools")
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(AppTheme.primaryInk)
-                                Text("Sync read.amazon.com/notebook & Kindle Reading Insights")
+                                Text("Highlights, live reading progress, file imports & cover cleanup")
                                     .font(.caption)
                                     .foregroundStyle(AppTheme.secondaryInk)
                             }
@@ -152,80 +131,83 @@ struct AccountConnectionsView: View {
                             .font(.caption)
                             .foregroundStyle(AppTheme.accentSage)
                     }
-
-                    Button {
-                        importKind = .kindleSessionsCSV
-                        showingFileImporter = true
-                    } label: {
-                        Label("Import Amazon Reading Sessions CSV", systemImage: "doc.text.magnifyingglass")
-                    }
                 } header: {
                     Text("Kindle")
                 } footer: {
-                    Text("Sign into Amazon once inside Montaigne to pull Kindle highlights into Quotes and match Reading Insights days to your Kindle books, or import Amazon’s Privacy Data Export ReadingSession CSV for exact session history.")
+                    Text("Once signed in, Montaigne automatically checks your Kindle reading progress and recent highlights in the background.")
                 }
 
-                // MARK: Goodreads Sync
+                // MARK: Notion
                 Section {
-                    TextField("Goodreads User ID or profile URL", text: $goodreadsInput)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-
                     Button {
-                        Task {
-                            _ = await bookSync.syncGoodreadsRSS(userIDInput: goodreadsInput, in: modelContext)
-                        }
+                        showingNotionSheet = true
                     } label: {
-                        HStack {
-                            Label("Sync Goodreads Shelves Now", systemImage: "arrow.triangle.2.circlepath")
+                        HStack(spacing: 12) {
+                            Image(systemName: "doc.text.magnifyingglass")
+                                .font(.title3)
+                                .foregroundStyle(.white)
+                                .frame(width: 38, height: 38)
+                                .background(Color(hex: "#2F3437"))
+                                .clipShape(RoundedRectangle(cornerRadius: 9))
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Notion Quotes Sync")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(AppTheme.primaryInk)
+                                Text(NotionKeychainStore.hasToken
+                                     ? "Connected · search & inspect all quotes in Notion"
+                                     : "Push Kindle, Substack & magazine quotes to Notion")
+                                    .font(.caption)
+                                    .foregroundStyle(AppTheme.secondaryInk)
+                            }
                             Spacer()
-                            if bookSync.isSyncing { ProgressView() }
+                            Image(systemName: "chevron.right")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
                     }
-                    .disabled(goodreadsInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || bookSync.isSyncing)
 
-                    Button {
-                        importKind = .goodreadsCSV
-                        showingFileImporter = true
-                    } label: {
-                        Label("Import Goodreads Library CSV", systemImage: "doc.badge.plus")
-                    }
-                } header: {
-                    Text("Goodreads")
-                } footer: {
-                    Text("Live RSS sync pulls your ‘Currently Reading’ and ‘Read’ shelves (with book covers & finished dates) directly into your Reading Diary—no Goodreads password needed.")
-                }
-
-                // MARK: Margins Sync
-                Section {
-                    Button {
-                        importKind = .marginsCSV
-                        showingFileImporter = true
-                    } label: {
-                        Label("Import Margins Book Tracker CSV", systemImage: "books.vertical.fill")
-                    }
-
-                    Button {
-                        importKind = .marginsMarkdown
-                        showingFileImporter = true
-                    } label: {
-                        Label("Import Margins Highlights (.md)", systemImage: "highlighter")
-                    }
-                } header: {
-                    Text("Margins")
-                } footer: {
-                    Text("Margins stores libraries locally without a public API—export your library CSV from Margins Book Tracker or Markdown (.md) from Margins Highlights to sync into your Diary & Quotes.")
-                }
-
-                if let status = bookSync.statusMessage {
-                    Section {
-                        Text(status)
+                    if !notionSync.statusMessage.isEmpty {
+                        Text(notionSync.statusMessage)
                             .font(.caption)
                             .foregroundStyle(AppTheme.accentSage)
                     }
+                } header: {
+                    Text("Notion")
                 }
 
-                // MARK: Magazine & Substack Logins
+                // MARK: SF Public Library
+                Section {
+                    Button {
+                        showingSFPLSheet = true
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "building.columns.fill")
+                                .font(.title3)
+                                .foregroundStyle(.white)
+                                .frame(width: 38, height: 38)
+                                .background(Color(hex: "#2C5E7A"))
+                                .clipShape(RoundedRectangle(cornerRadius: 9))
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("SF Public Library")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(AppTheme.primaryInk)
+                                Text("Pull & browse Flipster eMagazines with your SFPL card")
+                                    .font(.caption)
+                                    .foregroundStyle(AppTheme.secondaryInk)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                } header: {
+                    Text("Public Library")
+                }
+
+                // MARK: Magazine Logins
                 Section {
                     ForEach(subscriptionTargets) { target in
                         Button {
@@ -254,9 +236,9 @@ struct AccountConnectionsView: View {
                         }
                     }
                 } header: {
-                    Text("Publication Subscriptions")
+                    Text("Magazine Subscriptions")
                 } footer: {
-                    Text("Logins stay strictly on your iPhone inside iOS’s private WebKit cookie store and are reused automatically when reading or downloading magazine issues offline.")
+                    Text("Logins stay strictly on your iPhone inside iOS’s private WebKit cookie store and are reused automatically when reading or downloading issues offline.")
                 }
             }
             .navigationTitle("Accounts & Sync")
@@ -275,36 +257,12 @@ struct AccountConnectionsView: View {
             .sheet(isPresented: $showingKindleSyncSheet) {
                 KindleSyncSheet()
             }
-            .fileImporter(
-                isPresented: $showingFileImporter,
-                allowedContentTypes: allowedTypes(for: importKind),
-                allowsMultipleSelection: false
-            ) { result in
-                guard case .success(let urls) = result, let fileURL = urls.first, let kind = importKind else {
-                    return
-                }
-                Task {
-                    switch kind {
-                    case .kindleSessionsCSV:
-                        _ = await kindleSync.importKindleFile(from: fileURL, in: modelContext)
-                    case .goodreadsCSV:
-                        _ = await bookSync.importBookTrackerCSV(from: fileURL, source: .goodreads, in: modelContext)
-                    case .marginsCSV:
-                        _ = await bookSync.importBookTrackerCSV(from: fileURL, source: .margins, in: modelContext)
-                    case .marginsMarkdown:
-                        _ = await bookSync.importMarginsMarkdown(from: fileURL, in: modelContext)
-                    }
-                }
+            .sheet(isPresented: $showingSFPLSheet) {
+                SFPLLibrarySheet()
             }
-        }
-    }
-
-    private func allowedTypes(for kind: ImportKind?) -> [UTType] {
-        switch kind {
-        case .marginsMarkdown:
-            return [.plainText, UTType(filenameExtension: "md") ?? .plainText]
-        default:
-            return [.commaSeparatedText, .plainText]
+            .sheet(isPresented: $showingNotionSheet) {
+                NotionSyncSheet()
+            }
         }
     }
 }

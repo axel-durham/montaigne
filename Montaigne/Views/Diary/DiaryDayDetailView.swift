@@ -126,23 +126,15 @@ struct DiaryDayDetailView: View {
     @ViewBuilder
     private var headerCoverSection: some View {
         if let coverURL = KindleSyncService.highResAmazonCoverURL(entry.selectedCoverImageURL),
-           let url = URL(string: coverURL) {
-            AsyncImage(url: url) { phase in
-                switch phase {
-                case .success(let image):
-                    image
-                        .resizable()
-                        .aspectRatio(contentMode: .fill)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 220)
-                        .clipShape(RoundedRectangle(cornerRadius: 18))
-                        .shadow(color: Color(hex: entry.primaryColorHex).opacity(0.25), radius: 14, y: 6)
-                default:
-                    RoundedRectangle(cornerRadius: 18)
-                        .fill(Color(hex: entry.primaryColorHex).opacity(0.25))
-                        .frame(height: 180)
-                }
+           !coverURL.isEmpty {
+            MontaigneCoverImage(urlString: coverURL) {
+                RoundedRectangle(cornerRadius: 18)
+                    .fill(Color(hex: entry.primaryColorHex).opacity(0.25))
             }
+            .frame(maxWidth: .infinity)
+            .frame(height: 220)
+            .clipShape(RoundedRectangle(cornerRadius: 18))
+            .shadow(color: Color(hex: entry.primaryColorHex).opacity(0.25), radius: 14, y: 6)
         }
     }
 
@@ -160,13 +152,9 @@ struct DiaryDayDetailView: View {
                         Button {
                             DiaryManager.selectCover(urlStr, for: entry, in: modelContext)
                         } label: {
-                            if let url = URL(string: urlStr) {
-                                AsyncImage(url: url) { phase in
-                                    if case .success(let img) = phase {
-                                        img.resizable().aspectRatio(contentMode: .fill)
-                                    } else {
-                                        Color.gray.opacity(0.2)
-                                    }
+                            if !urlStr.isEmpty {
+                                MontaigneCoverImage(urlString: urlStr) {
+                                    Color.gray.opacity(0.2)
                                 }
                                 .frame(width: 56, height: 56)
                                 .clipShape(RoundedRectangle(cornerRadius: 10))
@@ -234,13 +222,9 @@ struct DiaryDayDetailView: View {
 
             ForEach(dayBookActivities) { activity in
                 HStack(spacing: 12) {
-                    if let cover = activity.coverImageURL, let url = URL(string: cover) {
-                        AsyncImage(url: url) { phase in
-                            if case .success(let img) = phase {
-                                img.resizable().aspectRatio(contentMode: .fill)
-                            } else {
-                                Color(hex: activity.keyColorHex).opacity(0.25)
-                            }
+                    if let cover = activity.coverImageURL, !cover.isEmpty {
+                        MontaigneCoverImage(urlString: cover) {
+                            Color(hex: activity.keyColorHex).opacity(0.25)
                         }
                         .frame(width: 44, height: 64)
                         .clipShape(RoundedRectangle(cornerRadius: 6))
@@ -298,26 +282,68 @@ struct DiaryDayDetailView: View {
     }
 
     private var knownBooksCatalog: [DiaryBookOption] {
-        var seen = Set<String>()
-        var options: [DiaryBookOption] = []
+        var bestByBaseKey: [String: DiaryBookOption] = [:]
+        var orderedKeys: [String] = []
+
+        func normalizedBaseKey(_ title: String) -> String {
+            var t = title.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+            if let colon = t.firstIndex(of: ":") { t = String(t[..<colon]) }
+            if let paren = t.firstIndex(of: "(") { t = String(t[..<paren]) }
+            let alnum = t.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }
+            return String(String.UnicodeScalarView(alnum))
+        }
+
+        func cleanAuthor(_ raw: String) -> String {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let comma = trimmed.firstIndex(of: ",") {
+                let last = trimmed[..<comma].trimmingCharacters(in: .whitespaces)
+                let first = trimmed[trimmed.index(after: comma)...].trimmingCharacters(in: .whitespaces)
+                if !first.isEmpty && !last.isEmpty && !first.contains(",") {
+                    return "\(first) \(last)"
+                }
+            }
+            return trimmed
+        }
 
         func appendIfValid(title: String, author: String, coverURL: String?, primaryHex: String, secondaryHex: String) {
             let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty,
                   trimmed.caseInsensitiveCompare("Kindle Reading Session") != .orderedSame,
-                  !trimmed.hasPrefix("Kindle Book (") else { return }
-            let key = trimmed.lowercased()
-            guard !seen.contains(key) else { return }
-            seen.insert(key)
-            options.append(
-                DiaryBookOption(
+                  !trimmed.hasPrefix("Kindle Book ("),
+                  trimmed.range(of: #"^\{[0-9A-Fa-f-]{32,}\}"#, options: .regularExpression) == nil else {
+                return
+            }
+            let baseKey = normalizedBaseKey(trimmed)
+            guard !baseKey.isEmpty else { return }
+
+            let formattedAuthor = cleanAuthor(author)
+            let highResCover = KindleSyncService.highResAmazonCoverURL(coverURL)
+
+            if let existing = bestByBaseKey[baseKey] {
+                // Merge: prefer the shorter cleaner title (e.g. "Station Eleven" over "Station Eleven: A Novel (...)"),
+                // and keep whichever has cover artwork and author metadata.
+                let chosenTitle = trimmed.count < existing.title.count ? trimmed : existing.title
+                let chosenAuthor = !existing.author.isEmpty ? existing.author : formattedAuthor
+                let chosenCover = existing.coverImageURL ?? highResCover
+                let chosenPrimary = existing.coverImageURL != nil ? existing.primaryHex : primaryHex
+                let chosenSecondary = existing.coverImageURL != nil ? existing.secondaryHex : secondaryHex
+                bestByBaseKey[baseKey] = DiaryBookOption(
+                    title: chosenTitle,
+                    author: chosenAuthor,
+                    coverImageURL: chosenCover,
+                    primaryHex: chosenPrimary,
+                    secondaryHex: chosenSecondary
+                )
+            } else {
+                orderedKeys.append(baseKey)
+                bestByBaseKey[baseKey] = DiaryBookOption(
                     title: trimmed,
-                    author: author,
-                    coverImageURL: coverURL,
+                    author: formattedAuthor,
+                    coverImageURL: highResCover,
                     primaryHex: primaryHex,
                     secondaryHex: secondaryHex
                 )
-            )
+            }
         }
 
         for act in allBookActivities {
@@ -338,7 +364,7 @@ struct DiaryDayDetailView: View {
                 secondaryHex: q.secondaryColorHex
             )
         }
-        return options
+        return orderedKeys.compactMap { bestByBaseKey[$0] }
     }
 
     // MARK: - Saved Essays & Magazine Pieces

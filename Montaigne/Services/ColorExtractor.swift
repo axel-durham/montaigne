@@ -24,9 +24,17 @@ actor ColorExtractor {
         }
 
         do {
-            var request = URLRequest(url: url)
-            request.timeoutInterval = 10
-            let (data, _) = try await URLSession.shared.data(for: request)
+            let data: Data
+            if let localFile = LocalCoverStore.resolveLocalFileURL(from: urlString) {
+                data = try Data(contentsOf: localFile)
+            } else if url.isFileURL {
+                data = try Data(contentsOf: url)
+            } else {
+                var request = URLRequest(url: url)
+                request.timeoutInterval = 10
+                let (fetched, _) = try await URLSession.shared.data(for: request)
+                data = fetched
+            }
             guard let image = UIImage(data: data), let cgImage = image.cgImage else {
                 return Self.fallbackPalette(from: fallbackHex)
             }

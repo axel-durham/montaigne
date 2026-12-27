@@ -154,16 +154,9 @@ struct ReadingDiaryView: View {
                 .overlay {
                     if let entry, entry.hasActivity {
                         if let cover = KindleSyncService.highResAmazonCoverURL(entry.selectedCoverImageURL),
-                           let url = URL(string: cover) {
-                            AsyncImage(url: url) { phase in
-                                switch phase {
-                                case .success(let image):
-                                    image
-                                        .resizable()
-                                        .scaledToFill()
-                                default:
-                                    tintedDayFill(entry)
-                                }
+                           !cover.isEmpty {
+                            MontaigneCoverImage(urlString: cover) {
+                                tintedDayFill(entry)
                             }
                         } else {
                             tintedDayFill(entry)
@@ -226,13 +219,9 @@ struct ReadingDiaryView: View {
                         .frame(width: 46)
 
                         if let entry, entry.hasActivity {
-                            if let cover = entry.selectedCoverImageURL, let url = URL(string: cover) {
-                                AsyncImage(url: url) { phase in
-                                    if case .success(let img) = phase {
-                                        img.resizable().aspectRatio(contentMode: .fill)
-                                    } else {
-                                        tintedDayFill(entry)
-                                    }
+                            if let cover = entry.selectedCoverImageURL, !cover.isEmpty {
+                                MontaigneCoverImage(urlString: cover) {
+                                    tintedDayFill(entry)
                                 }
                                 .frame(width: 52, height: 64)
                                 .clipShape(RoundedRectangle(cornerRadius: 8))
@@ -282,7 +271,7 @@ struct ReadingDiaryView: View {
             Image(systemName: "leaf")
                 .foregroundStyle(AppTheme.accentSage)
                 .padding(.top, 2)
-            Text("One saved essay, one quote, or a synced Kindle / Goodreads / Margins reading day fills a square. Empty days stay blank—no streaks, no guilt.")
+            Text("One saved essay, one quote, or a Kindle reading day fills a square. Empty days stay blank—no streaks, no guilt.")
                 .font(.caption)
                 .foregroundStyle(AppTheme.secondaryInk)
         }

@@ -29,6 +29,7 @@ final class SubstackSyncService: ObservableObject {
         let feedURL: String
         let isPaid: Bool
         let accentHex: String?
+        let logoURL: String?
     }
 
     private struct ScrapePayload: Decodable {
@@ -101,13 +102,18 @@ final class SubstackSyncService: ObservableObject {
             );
             const accentHex = normalizeHex(pub.theme_var_background_pop || pub.accent_color || pub.primary_color)
                 || (existing ? existing.accentHex : null);
+            const rawLogo = (pub.logo_url || pub.apple_touch_icon_url || pub.cover_photo_url || '').trim();
+            const logoURL = (rawLogo.startsWith('http://') || rawLogo.startsWith('https://'))
+                ? rawLogo
+                : (existing ? existing.logoURL : null);
 
             byHost.set(host, {
                 name: name,
                 homeURL: homeURL,
                 feedURL: homeURL + '/feed',
                 isPaid: isPaid,
-                accentHex: accentHex
+                accentHex: accentHex,
+                logoURL: logoURL
             });
         };
 
@@ -364,14 +370,22 @@ final class SubstackSyncService: ObservableObject {
             }
 
             let existingPubs = (try? context.fetch(FetchDescriptor<Publication>())) ?? []
-            var existingHosts = Set(existingPubs.compactMap { Self.normalizedHost(from: $0.homeURL) ?? Self.normalizedHost(from: $0.feedURL) })
+            var existingByHost: [String: Publication] = [:]
+            for p in existingPubs {
+                if let h = Self.normalizedHost(from: p.homeURL) ?? Self.normalizedHost(from: p.feedURL) {
+                    existingByHost[h] = p
+                }
+            }
             var nextSortOrder = (existingPubs.map(\.sortOrder).max() ?? 10) + 1
 
             var newlyAdded: [Publication] = []
 
             for (idx, item) in payload.publications.enumerated() {
                 let host = Self.normalizedHost(from: item.homeURL) ?? Self.normalizedHost(from: item.feedURL)
-                if let host, existingHosts.contains(host) {
+                if let host, let existingPub = existingByHost[host] {
+                    if (existingPub.logoImageURL?.isEmpty ?? true), let logo = item.logoURL, !logo.isEmpty {
+                        existingPub.logoImageURL = logo
+                    }
                     result.alreadyPresent += 1
                     continue
                 }
@@ -386,6 +400,7 @@ final class SubstackSyncService: ObservableObject {
                     loginURL: "https://substack.com/sign-in",
                     accentHex: accent,
                     iconSystemName: "envelope.open.fill",
+                    logoImageURL: item.logoURL,
                     requiresSubscription: item.isPaid,
                     hasUnviewedIssue: true,
                     sortOrder: nextSortOrder
@@ -394,7 +409,7 @@ final class SubstackSyncService: ObservableObject {
                 context.insert(pub)
                 newlyAdded.append(pub)
                 if let host {
-                    existingHosts.insert(host)
+                    existingByHost[host] = pub
                 }
                 result.added += 1
             }

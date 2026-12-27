@@ -50,6 +50,7 @@ final class KindleSyncService: ObservableObject {
     private static let asinCatalogKey = "montaigne_kindle_asin_catalog_v1"
     private static let progressSnapshotsKey = "montaigne_kindle_progress_snapshots_v1"
     private static let lastLiveCheckKey = "montaigne_kindle_last_live_check_v1"
+    private static let lastHighlightAutoSyncKey = "montaigne_kindle_last_highlight_sync_v1"
     private static let hasEverSignedInKey = "montaigne_kindle_signed_in_v1"
 
     private var backgroundWebView: WKWebView?
@@ -295,10 +296,17 @@ final class KindleSyncService: ObservableObject {
     })();
     """
 
-    func syncHighlights(from webView: WKWebView, in context: ModelContext) async -> KindleSyncResult {
+    func syncHighlights(
+        from webView: WKWebView,
+        in context: ModelContext,
+        maxBooks: Int? = nil,
+        silent: Bool = false
+    ) async -> KindleSyncResult {
         guard !isSyncing else { return KindleSyncResult() }
         isSyncing = true
-        progressMessage = "Scanning Kindle library..."
+        if !silent {
+            progressMessage = "Scanning Kindle library..."
+        }
         defer { isSyncing = false }
 
         var result = KindleSyncResult()
@@ -307,15 +315,25 @@ final class KindleSyncService: ObservableObject {
             let rawBooks = try await webView.evaluateJavaScript(Self.detectBooksJS)
             guard let jsonStr = rawBooks as? String,
                   let data = jsonStr.data(using: .utf8),
-                  let books = try? JSONSerialization.jsonObject(with: data) as? [[String: String]],
-                  !books.isEmpty else {
-                progressMessage = "No Kindle books found on this page. Sign into read.amazon.com/notebook first."
+                  let allDetectedBooks = try? JSONSerialization.jsonObject(with: data) as? [[String: String]],
+                  !allDetectedBooks.isEmpty else {
+                if !silent {
+                    progressMessage = "No Kindle books found on this page. Sign into read.amazon.com/notebook first."
+                }
                 return result
             }
 
+            let books = maxBooks.map { Array(allDetectedBooks.prefix($0)) } ?? allDetectedBooks
             result.booksScanned = books.count
             let allQuotes = (try? context.fetch(FetchDescriptor<Quote>())) ?? []
             var existingQuotesByFP: [String: Quote] = Dictionary(uniqueKeysWithValues: allQuotes.map { ($0.dedupFingerprint, $0) })
+            var existingKindleByText: [String: Quote] = [:]
+            for q in allQuotes where q.sourceKind == .kindle {
+                let key = Self.normalizedTextKey(q.text)
+                if !key.isEmpty && existingKindleByText[key] == nil {
+                    existingKindleByText[key] = q
+                }
+            }
             let allActivities = (try? context.fetch(FetchDescriptor<BookReadingActivity>())) ?? []
             var existingActivityFPs = Set(allActivities.map(\.dedupFingerprint))
             var asinCatalog = loadASINCatalog()
@@ -329,7 +347,9 @@ final class KindleSyncService: ObservableObject {
 
                 asinCatalog[asin.uppercased()] = KindleBookMeta(title: title, author: author, coverURL: coverURL)
 
-                progressMessage = "Syncing \(index + 1)/\(books.count): \(title)"
+                if !silent {
+                    progressMessage = "Syncing \(index + 1)/\(books.count): \(title)"
+                }
 
                 guard let rawResult = try await webView.callAsyncJavaScript(
                     Self.fetchBookAnnotationsBodyJS,
@@ -358,7 +378,8 @@ final class KindleSyncService: ObservableObject {
                     guard !text.isEmpty else { continue }
 
                     let fp = Quote.makeFingerprint(text: text, sourceTitle: title, sourceKind: .kindle)
-                    if let existingQuote = existingQuotesByFP[fp] {
+                    let textKey = Self.normalizedTextKey(text)
+                    if let existingQuote = existingQuotesByFP[fp] ?? existingKindleByText[textKey] {
                         // Upgrade cover to high-res Amazon URL if needed
                         if let coverURL, existingQuote.coverImageURL != coverURL {
                             existingQuote.coverImageURL = coverURL
@@ -395,6 +416,7 @@ final class KindleSyncService: ObservableObject {
                     )
                     context.insert(quote)
                     existingQuotesByFP[fp] = quote
+                    if !textKey.isEmpty { existingKindleByText[textKey] = quote }
                     if parsedDate != nil {
                         DiaryManager.recordQuoteSaved(quote, in: context)
                     }
@@ -452,17 +474,28 @@ final class KindleSyncService: ObservableObject {
 
             saveASINCatalog(asinCatalog)
             UserDefaults.standard.set(true, forKey: Self.hasEverSignedInKey)
+            UserDefaults.standard.set(Date(), forKey: Self.lastHighlightAutoSyncKey)
+            if result.quotesAdded > 0 {
+                _ = deduplicateKindleData(in: context)
+            }
             try? context.save()
             lastSyncedAt = Date()
             if result.quotesAdded > 0 {
-                progressMessage = "Synced \(result.quotesAdded) new Kindle highlights across \(result.booksScanned) books."
-            } else if repairedCount > 0 {
-                progressMessage = "Moved \(repairedCount) Kindle highlights onto their real reading dates."
-            } else {
-                progressMessage = "All \(result.booksScanned) Kindle books are already up to date."
+                NotionSyncService.shared.autoSyncNewQuotesIfEnabled(in: context)
+            }
+            if !silent {
+                if result.quotesAdded > 0 {
+                    progressMessage = "Synced \(result.quotesAdded) new Kindle highlights across \(result.booksScanned) books."
+                } else if repairedCount > 0 {
+                    progressMessage = "Moved \(repairedCount) Kindle highlights onto their real reading dates."
+                } else {
+                    progressMessage = "All \(result.booksScanned) Kindle books are already up to date."
+                }
             }
         } catch {
-            progressMessage = "Kindle sync failed: \(error.localizedDescription)"
+            if !silent {
+                progressMessage = "Kindle sync failed: \(error.localizedDescription)"
+            }
         }
 
         return result
@@ -698,37 +731,67 @@ final class KindleSyncService: ObservableObject {
 
     // MARK: - Live Progress Tracking (read.amazon.com/kindle-library)
 
-    /// Silently checks Kindle Cloud Reader in the background when the user opens Montaigne
-    /// (throttled to once every 2 hours, and only after the user has signed into Kindle once).
+    /// Silently checks Kindle Cloud Reader (every 2h) AND Kindle Notebook highlights for the top 8
+    /// most recently annotated books (every 6h) when the user opens Montaigne.
     func checkLiveProgressInBackgroundIfNeeded(in context: ModelContext) {
         guard UserDefaults.standard.bool(forKey: Self.hasEverSignedInKey) else { return }
-        guard !isSyncing else { return }
-        let lastCheck = UserDefaults.standard.object(forKey: Self.lastLiveCheckKey) as? Date
-        if let lastCheck, Date().timeIntervalSince(lastCheck) < 2 * 60 * 60 {
-            return
-        }
-        UserDefaults.standard.set(Date(), forKey: Self.lastLiveCheckKey)
+        guard !isSyncing, backgroundWebView == nil else { return }
+
+        let now = Date()
+        let lastLive = UserDefaults.standard.object(forKey: Self.lastLiveCheckKey) as? Date
+        let needsLiveCheck = lastLive.map { now.timeIntervalSince($0) >= 2 * 60 * 60 } ?? true
+
+        let lastHighlights = UserDefaults.standard.object(forKey: Self.lastHighlightAutoSyncKey) as? Date
+        let needsHighlightCheck = lastHighlights.map { now.timeIntervalSince($0) >= 6 * 60 * 60 } ?? true
+
+        guard needsLiveCheck || needsHighlightCheck else { return }
 
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
         config.defaultWebpagePreferences.allowsContentJavaScript = true
         let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
         wv.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+        self.backgroundWebView = wv
 
+        if needsLiveCheck {
+            UserDefaults.standard.set(now, forKey: Self.lastLiveCheckKey)
+            let delegate = BackgroundProgressDelegate { [weak self] loadedWebView in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    try? await Task.sleep(nanoseconds: 1_200_000_000)
+                    _ = await self.syncLiveProgress(from: loadedWebView, in: context, silent: true)
+
+                    if needsHighlightCheck {
+                        self.runBackgroundHighlightsStep(on: loadedWebView, in: context)
+                    } else {
+                        self.backgroundWebView = nil
+                        self.backgroundDelegate = nil
+                    }
+                }
+            }
+            wv.navigationDelegate = delegate
+            self.backgroundDelegate = delegate
+            wv.load(URLRequest(url: Self.cloudLibraryURL))
+        } else {
+            runBackgroundHighlightsStep(on: wv, in: context)
+        }
+    }
+
+    private func runBackgroundHighlightsStep(on webView: WKWebView, in context: ModelContext) {
+        UserDefaults.standard.set(Date(), forKey: Self.lastHighlightAutoSyncKey)
         let delegate = BackgroundProgressDelegate { [weak self] loadedWebView in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                // Wait briefly for Kindle Cloud Reader hydration if needed
                 try? await Task.sleep(nanoseconds: 1_200_000_000)
-                _ = await self.syncLiveProgress(from: loadedWebView, in: context, silent: true)
+                // Only scan the 8 most recently annotated books in background so it finishes in ~2s
+                _ = await self.syncHighlights(from: loadedWebView, in: context, maxBooks: 8, silent: true)
                 self.backgroundWebView = nil
                 self.backgroundDelegate = nil
             }
         }
-        wv.navigationDelegate = delegate
-        self.backgroundWebView = wv
+        webView.navigationDelegate = delegate
         self.backgroundDelegate = delegate
-        wv.load(URLRequest(url: Self.cloudLibraryURL))
+        webView.load(URLRequest(url: Self.notebookURL))
     }
 
     /// Reads the user's Kindle Cloud Library (`read.amazon.com/kindle-library`), updates the local
@@ -896,7 +959,7 @@ final class KindleSyncService: ObservableObject {
         } else if ext == "html" || ext == "htm" {
             return importKindleNotebookHTML(content, in: context)
         } else {
-            return importMyClippingsText(content, in: context)
+            return await importMyClippingsText(content, in: context)
         }
     }
 
@@ -1020,6 +1083,7 @@ final class KindleSyncService: ObservableObject {
         }
 
         result.booksScanned = seenBooks.count
+        _ = deduplicateKindleData(in: context)
         try? context.save()
         lastSyncedAt = Date()
         progressMessage = "Imported \(result.readingDaysAdded) Kindle reading days across \(result.booksScanned) books from CSV."
@@ -1057,11 +1121,816 @@ final class KindleSyncService: ObservableObject {
         return parseAmazonDate(cleaned)
     }
 
-    private func importMyClippingsText(_ content: String, in context: ModelContext) -> KindleSyncResult {
+    // MARK: - Book Metadata & Cover Lookup (ISBN, OverDrive GUID, Sideloaded EPUBs)
+
+    private struct ResolvedBookMetadata {
+        var title: String
+        var author: String
+        var coverURL: String?
+    }
+
+    private static func isOverDriveGUIDTitle(_ title: String) -> Bool {
+        title.range(of: #"^\{[0-9A-Fa-f-]{32,}\}"#, options: .regularExpression) != nil
+    }
+
+    private static func extractedISBN(from title: String) -> String? {
+        let digits = title.replacingOccurrences(of: #"[^0-9Xx]"#, with: "", options: .regularExpression)
+        if digits.count == 13 && (digits.hasPrefix("978") || digits.hasPrefix("979")) {
+            return digits
+        }
+        if digits.count == 10 && title.trimmingCharacters(in: .whitespacesAndNewlines).count <= 17 {
+            return digits
+        }
+        return nil
+    }
+
+    private static func needsTitleResolution(_ title: String) -> Bool {
+        isOverDriveGUIDTitle(title) || extractedISBN(from: title) != nil
+    }
+
+    private static func normalizeAuthorForSearch(_ raw: String) -> String {
+        // Turn "Klein, Ezra" -> "Ezra Klein"
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let comma = trimmed.firstIndex(of: ",") {
+            let last = trimmed[..<comma].trimmingCharacters(in: .whitespaces)
+            let first = trimmed[trimmed.index(after: comma)...].trimmingCharacters(in: .whitespaces)
+            if !first.isEmpty && !last.isEmpty && !first.contains(",") {
+                return "\(first) \(last)"
+            }
+        }
+        return trimmed
+    }
+
+    /// Resolves real title, author, and cover art for ISBN-titled books, OverDrive/Libby GUID titles
+    /// (`{UUID}Fmt810`), and sideloaded EPUBs missing Amazon covers via Apple Books, Open Library, and Google Books.
+    private func resolveBookMetadata(
+        rawTitle: String,
+        rawAuthor: String,
+        sampleQuote: String? = nil
+    ) async -> ResolvedBookMetadata? {
+        let cleanAuthor = Self.normalizeAuthorForSearch(rawAuthor)
+
+        // 1. Direct ISBN lookup: Apple Books -> Google Books -> Open Library
+        if let isbn = Self.extractedISBN(from: rawTitle) {
+            if let meta = await queryAppleBooks(isbn: isbn, title: nil, author: nil), meta.coverURL != nil {
+                return meta
+            }
+            if let meta = await queryGoogleBooks(query: "isbn:\(isbn)") {
+                return meta
+            }
+            if let meta = await queryOpenLibrary(title: nil, author: nil, isbn: isbn) {
+                return meta
+            }
+        }
+
+        // 2. OverDrive/Libby GUID title ({UUID}Fmt810) — identify exact book using author + highlight snippet
+        if Self.isOverDriveGUIDTitle(rawTitle) {
+            let firstAuthor = cleanAuthor.components(separatedBy: ",").first?.trimmingCharacters(in: .whitespaces) ?? cleanAuthor
+            var identified: ResolvedBookMetadata?
+
+            if let sampleQuote, !sampleQuote.isEmpty {
+                let words = sampleQuote
+                    .components(separatedBy: CharacterSet.alphanumerics.inverted)
+                    .filter { $0.count >= 3 }
+                    .prefix(8)
+                    .joined(separator: " ")
+                if !words.isEmpty {
+                    // Try Open Library full-text search first (no rate limits, great for classics/Libby)
+                    let olQuery = firstAuthor.isEmpty ? words : "\(words) \(firstAuthor)"
+                    identified = await queryOpenLibraryFullText(query: olQuery, expectedAuthor: firstAuthor)
+
+                    // Fallback to Google Books phrase search
+                    if identified == nil {
+                        let q = firstAuthor.isEmpty ? "\"\(words)\"" : "\"\(words)\" inauthor:\"\(firstAuthor)\""
+                        identified = await queryGoogleBooks(query: q)
+                    }
+                    if identified == nil {
+                        identified = await queryGoogleBooks(query: olQuery)
+                    }
+                }
+            }
+
+            // Fallback: most prominent work by this author on Open Library / Apple Books
+            if identified == nil && !firstAuthor.isEmpty {
+                identified = await queryOpenLibrary(title: nil, author: firstAuthor, isbn: nil)
+            }
+            if identified == nil && !firstAuthor.isEmpty {
+                identified = await queryAppleBooks(isbn: nil, title: firstAuthor, author: nil)
+            }
+
+            // Always try to upgrade cover to crisp 600px Apple Books artwork
+            if var found = identified {
+                if let apple = await queryAppleBooks(isbn: nil, title: found.title, author: found.author.isEmpty ? firstAuthor : found.author),
+                   let appleCover = apple.coverURL {
+                    found.coverURL = appleCover
+                }
+                return found
+            }
+            return nil
+        }
+
+        // 3. Normal title + author (e.g. sideloaded EPUBs like Pale Fire) — Apple Books first (fast, crisp 600px covers),
+        //    then Open Library, then Google Books
+        let cleanTitle = rawTitle
+            .replacingOccurrences(of: #"\s*\([^)]*\)\s*$"#, with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if let meta = await queryAppleBooks(isbn: nil, title: cleanTitle, author: cleanAuthor), meta.coverURL != nil {
+            return meta
+        }
+        if let meta = await queryOpenLibrary(title: cleanTitle, author: cleanAuthor, isbn: nil), meta.coverURL != nil {
+            return meta
+        }
+
+        let gbQuery = cleanAuthor.isEmpty
+            ? "intitle:\"\(cleanTitle)\""
+            : "intitle:\"\(cleanTitle)\" inauthor:\"\(cleanAuthor)\""
+        if let meta = await queryGoogleBooks(query: gbQuery) {
+            return meta
+        }
+        return nil
+    }
+
+    private func queryAppleBooks(isbn: String?, title: String?, author: String?) async -> ResolvedBookMetadata? {
+        let url: URL?
+        if let isbn, !isbn.isEmpty {
+            var comps = URLComponents(string: "https://itunes.apple.com/lookup")
+            comps?.queryItems = [URLQueryItem(name: "isbn", value: isbn)]
+            url = comps?.url
+        } else if let title, !title.isEmpty {
+            var comps = URLComponents(string: "https://itunes.apple.com/search")
+            let term = [title, author ?? ""].filter { !$0.isEmpty }.joined(separator: " ")
+            comps?.queryItems = [
+                URLQueryItem(name: "term", value: term),
+                URLQueryItem(name: "media", value: "ebook"),
+                URLQueryItem(name: "limit", value: "5")
+            ]
+            url = comps?.url
+        } else {
+            return nil
+        }
+        guard let url else { return nil }
+
+        do {
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 10
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let results = root["results"] as? [[String: Any]], !results.isEmpty else {
+                return nil
+            }
+
+            let targetTitle = (title ?? "").lowercased()
+            let chosen = results.first { item in
+                let name = (item["trackName"] as? String ?? "").lowercased()
+                let hasArt = (item["artworkUrl100"] as? String) != nil
+                return hasArt && (!targetTitle.isEmpty ? (name == targetTitle || name.contains(targetTitle) || targetTitle.contains(name)) : true)
+            } ?? results.first { ($0["artworkUrl100"] as? String) != nil } ?? results[0]
+
+            guard let trackName = chosen["trackName"] as? String, !trackName.isEmpty else { return nil }
+            let artistName = (chosen["artistName"] as? String) ?? (author ?? "")
+            var coverURL = chosen["artworkUrl100"] as? String
+            if let c = coverURL {
+                coverURL = c
+                    .replacingOccurrences(of: "100x100bb", with: "600x600bb")
+                    .replacingOccurrences(of: "60x60bb", with: "600x600bb")
+            }
+            return ResolvedBookMetadata(title: trackName, author: artistName, coverURL: coverURL)
+        } catch {
+            return nil
+        }
+    }
+
+    private func queryGoogleBooks(query: String) async -> ResolvedBookMetadata? {
+        guard var comps = URLComponents(string: "https://www.googleapis.com/books/v1/volumes") else { return nil }
+        comps.queryItems = [
+            URLQueryItem(name: "q", value: query),
+            URLQueryItem(name: "maxResults", value: "5")
+        ]
+        guard let url = comps.url else { return nil }
+        do {
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 10
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let items = root["items"] as? [[String: Any]], !items.isEmpty else {
+                return nil
+            }
+            let chosen = items.first { item in
+                let info = item["volumeInfo"] as? [String: Any]
+                let links = info?["imageLinks"] as? [String: String]
+                return links?["thumbnail"] != nil || links?["smallThumbnail"] != nil
+            } ?? items[0]
+
+            guard let info = chosen["volumeInfo"] as? [String: Any],
+                  let title = info["title"] as? String, !title.isEmpty else {
+                return nil
+            }
+            let authors = (info["authors"] as? [String])?.joined(separator: ", ") ?? ""
+            let links = info["imageLinks"] as? [String: String]
+            var cover = links?["thumbnail"] ?? links?["smallThumbnail"]
+            if let c = cover {
+                cover = c
+                    .replacingOccurrences(of: "http://", with: "https://")
+                    .replacingOccurrences(of: "zoom=1", with: "zoom=2")
+                    .replacingOccurrences(of: "&edge=curl", with: "")
+            }
+            return ResolvedBookMetadata(title: title, author: authors, coverURL: cover)
+        } catch {
+            return nil
+        }
+    }
+
+    private func queryOpenLibraryFullText(query: String, expectedAuthor: String) async -> ResolvedBookMetadata? {
+        guard var comps = URLComponents(string: "https://openlibrary.org/search.json") else { return nil }
+        comps.queryItems = [
+            URLQueryItem(name: "q", value: query),
+            URLQueryItem(name: "limit", value: "8")
+        ]
+        guard let url = comps.url else { return nil }
+        do {
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 12
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let docs = root["docs"] as? [[String: Any]], !docs.isEmpty else {
+                return nil
+            }
+            let authorLast = expectedAuthor
+                .components(separatedBy: .whitespaces)
+                .last?
+                .lowercased() ?? ""
+
+            let chosen = docs.first { doc in
+                guard !authorLast.isEmpty else { return true }
+                let authors = (doc["author_name"] as? [String])?.joined(separator: " ").lowercased() ?? ""
+                return authors.contains(authorLast)
+            } ?? docs[0]
+
+            guard let foundTitle = chosen["title"] as? String, !foundTitle.isEmpty else { return nil }
+            let foundAuthor = (chosen["author_name"] as? [String])?.first ?? expectedAuthor
+            var coverURL: String?
+            if let coverID = chosen["cover_i"] as? Int {
+                coverURL = "https://covers.openlibrary.org/b/id/\(coverID)-L.jpg"
+            } else if let olid = chosen["cover_edition_key"] as? String, !olid.isEmpty {
+                coverURL = "https://covers.openlibrary.org/b/olid/\(olid)-L.jpg"
+            }
+            return ResolvedBookMetadata(title: foundTitle, author: foundAuthor, coverURL: coverURL)
+        } catch {
+            return nil
+        }
+    }
+
+    private func queryOpenLibrary(title: String?, author: String?, isbn: String?) async -> ResolvedBookMetadata? {
+        guard var comps = URLComponents(string: "https://openlibrary.org/search.json") else { return nil }
+        var items: [URLQueryItem] = [URLQueryItem(name: "limit", value: "10")]
+        if let isbn, !isbn.isEmpty {
+            items.append(URLQueryItem(name: "isbn", value: isbn))
+        } else {
+            if let title, !title.isEmpty { items.append(URLQueryItem(name: "title", value: title)) }
+            if let author, !author.isEmpty { items.append(URLQueryItem(name: "author", value: author)) }
+        }
+        comps.queryItems = items
+        guard let url = comps.url else { return nil }
+        do {
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 12
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let docs = root["docs"] as? [[String: Any]], !docs.isEmpty else {
+                return nil
+            }
+            let chosen = docs.first { $0["cover_i"] != nil || $0["cover_edition_key"] != nil } ?? docs[0]
+            guard let foundTitle = chosen["title"] as? String, !foundTitle.isEmpty else { return nil }
+            let foundAuthor = (chosen["author_name"] as? [String])?.first ?? (author ?? "")
+            var coverURL: String?
+            if let coverID = chosen["cover_i"] as? Int {
+                coverURL = "https://covers.openlibrary.org/b/id/\(coverID)-L.jpg"
+            } else if let olid = chosen["cover_edition_key"] as? String, !olid.isEmpty {
+                coverURL = "https://covers.openlibrary.org/b/olid/\(olid)-L.jpg"
+            }
+            return ResolvedBookMetadata(title: foundTitle, author: foundAuthor, coverURL: coverURL)
+        } catch {
+            return nil
+        }
+    }
+
+    private static func normalizedTextKey(_ raw: String) -> String {
+        let lower = raw.lowercased()
+        let alnum = lower.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }
+        return String(String.UnicodeScalarView(alnum).prefix(140))
+    }
+
+    private static func normalizedBaseBookTitle(_ raw: String) -> String {
+        var t = raw.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        if let colon = t.firstIndex(of: ":") { t = String(t[..<colon]) }
+        if let paren = t.firstIndex(of: "(") { t = String(t[..<paren]) }
+        let alnum = t.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }
+        return String(String.UnicodeScalarView(alnum))
+    }
+
+    /// Removes duplicate Kindle quotes (same highlight imported from both Notebook & My Clippings)
+    /// and duplicate Kindle BookReadingActivity rows on the same day, preserving the best cover/title/date.
+    @discardableResult
+    func deduplicateKindleData(in context: ModelContext) -> (quotesRemoved: Int, activitiesRemoved: Int) {
+        let todayKey = Date().diaryDayKey
+        var quotesRemoved = 0
+        var activitiesRemoved = 0
+
+        // 0. Collapse Kindle My Clippings.txt autosave keystroke bursts ("- Your Note" drafts),
+        //    attach final notes onto matching highlights, remove bookmarks, and collapse partial highlight resizes
+        quotesRemoved += cleanKindlePartialNotes(in: context)
+
+        // 1. Deduplicate Kindle Quotes by normalized alphanumeric highlight text
+        let allQuotes = (try? context.fetch(FetchDescriptor<Quote>())) ?? []
+        let kindleQuotes = allQuotes.filter { $0.sourceKind == .kindle }
+        var quotesByKey: [String: [Quote]] = [:]
+        for q in kindleQuotes {
+            let key = Self.normalizedTextKey(q.text)
+            guard !key.isEmpty else { continue }
+            quotesByKey[key, default: []].append(q)
+        }
+
+        for (_, group) in quotesByKey where group.count > 1 {
+            // Rank candidates: prefer real title > has cover > non-today date > has note
+            let sorted = group.sorted { a, b in
+                let scoreA = (!Self.needsTitleResolution(a.sourceTitle) ? 8 : 0)
+                    + (!(a.coverImageURL?.isEmpty ?? true) ? 4 : 0)
+                    + (a.diaryDayKey != todayKey ? 2 : 0)
+                    + (!a.note.isEmpty ? 1 : 0)
+                let scoreB = (!Self.needsTitleResolution(b.sourceTitle) ? 8 : 0)
+                    + (!(b.coverImageURL?.isEmpty ?? true) ? 4 : 0)
+                    + (b.diaryDayKey != todayKey ? 2 : 0)
+                    + (!b.note.isEmpty ? 1 : 0)
+                return scoreA > scoreB
+            }
+            guard let winner = sorted.first else { continue }
+            for dup in sorted.dropFirst() {
+                if (winner.coverImageURL?.isEmpty ?? true), let cov = dup.coverImageURL, !cov.isEmpty {
+                    winner.coverImageURL = cov
+                    winner.keyColorHex = dup.keyColorHex
+                    winner.secondaryColorHex = dup.secondaryColorHex
+                }
+                if winner.note.isEmpty && !dup.note.isEmpty {
+                    winner.note = dup.note
+                }
+                if winner.diaryDayKey == todayKey && dup.diaryDayKey != todayKey {
+                    let oldKey = winner.diaryDayKey
+                    winner.createdAt = dup.createdAt
+                    DiaryManager.detachItem(quoteID: winner.id, coverURL: winner.coverImageURL, fromDayKey: oldKey, in: context)
+                    DiaryManager.recordQuoteSaved(winner, in: context)
+                }
+                DiaryManager.detachItem(quoteID: dup.id, coverURL: nil, fromDayKey: dup.diaryDayKey, in: context)
+                context.delete(dup)
+                quotesRemoved += 1
+            }
+        }
+
+        // 2. Deduplicate Kindle BookReadingActivity rows per day
+        let allActivities = (try? context.fetch(FetchDescriptor<BookReadingActivity>())) ?? []
+        let kindleActivities = allActivities.filter { $0.source == .kindle }
+        var actsByDay: [String: [BookReadingActivity]] = [:]
+        for act in kindleActivities {
+            actsByDay[act.diaryDayKey, default: []].append(act)
+        }
+
+        for (dayKey, dayGroup) in actsByDay where dayGroup.count > 1 {
+            let hasNamed = dayGroup.contains { !Self.isGenericKindleTitle($0.bookTitle) && !Self.needsTitleResolution($0.bookTitle) }
+            var byBaseTitle: [String: [BookReadingActivity]] = [:]
+
+            for act in dayGroup {
+                if hasNamed && Self.isGenericKindleTitle(act.bookTitle) {
+                    DiaryManager.detachItem(activityID: act.id, coverURL: nil, fromDayKey: dayKey, in: context)
+                    context.delete(act)
+                    activitiesRemoved += 1
+                    continue
+                }
+                let baseKey = Self.normalizedBaseBookTitle(act.bookTitle)
+                byBaseTitle[baseKey, default: []].append(act)
+            }
+
+            for (_, sameBookGroup) in byBaseTitle where sameBookGroup.count > 1 {
+                let sorted = sameBookGroup.sorted { a, b in
+                    let scoreA = (!Self.needsTitleResolution(a.bookTitle) ? 8 : 0)
+                        + (!(a.coverImageURL?.isEmpty ?? true) ? 4 : 0)
+                        + (a.kind == .highlight || a.kind == .finishedBook ? 2 : 0)
+                        + (!a.notes.isEmpty ? 1 : 0)
+                    let scoreB = (!Self.needsTitleResolution(b.bookTitle) ? 8 : 0)
+                        + (!(b.coverImageURL?.isEmpty ?? true) ? 4 : 0)
+                        + (b.kind == .highlight || b.kind == .finishedBook ? 2 : 0)
+                        + (!b.notes.isEmpty ? 1 : 0)
+                    return scoreA > scoreB
+                }
+                guard let winner = sorted.first else { continue }
+                for dup in sorted.dropFirst() {
+                    if (winner.coverImageURL?.isEmpty ?? true), let cov = dup.coverImageURL, !cov.isEmpty {
+                        winner.coverImageURL = cov
+                        winner.keyColorHex = dup.keyColorHex
+                        winner.secondaryColorHex = dup.secondaryColorHex
+                    }
+                    DiaryManager.detachItem(activityID: dup.id, coverURL: nil, fromDayKey: dayKey, in: context)
+                    context.delete(dup)
+                    activitiesRemoved += 1
+                }
+            }
+        }
+
+        // 3. Prune any stale quote/activity IDs left on DiaryEntries and remove empty days
+        let remainingQuoteIDs = Set(((try? context.fetch(FetchDescriptor<Quote>())) ?? []).map(\.id))
+        let remainingActIDs = Set(((try? context.fetch(FetchDescriptor<BookReadingActivity>())) ?? []).map(\.id))
+        let allEntries = (try? context.fetch(FetchDescriptor<DiaryEntry>())) ?? []
+        for entry in allEntries {
+            entry.savedQuoteIDs.removeAll { !remainingQuoteIDs.contains($0) }
+            entry.loggedBookActivityIDs.removeAll { !remainingActIDs.contains($0) }
+            if !entry.hasActivity {
+                context.delete(entry)
+            }
+        }
+
+        try? context.save()
+        return (quotesRemoved, activitiesRemoved)
+    }
+
+    /// Kindle's `My Clippings.txt` appends a new `- Your Note` record every few seconds as you type
+    /// on the Kindle keyboard (leaving partial drafts like "no", "not", "not a", "not a la", ...).
+    /// This collapses each typing burst down to its final note text, attaches it to the matching
+    /// Highlight's `note` field when one exists at that location, removes `- Your Bookmark` rows,
+    /// and collapses overlapping partial highlight resize drafts.
+    @discardableResult
+    func cleanKindlePartialNotes(in context: ModelContext) -> Int {
+        let allQuotes = (try? context.fetch(FetchDescriptor<Quote>())) ?? []
+        let kindleQuotes = allQuotes.filter { $0.sourceKind == .kindle }
+        guard !kindleQuotes.isEmpty else { return 0 }
+
+        var removedIDs = Set<UUID>()
+
+        func deleteQuote(_ q: Quote) {
+            guard !removedIDs.contains(q.id) else { return }
+            removedIDs.insert(q.id)
+            DiaryManager.detachItem(quoteID: q.id, coverURL: nil, fromDayKey: q.diaryDayKey, in: context)
+            context.delete(q)
+        }
+
+        // 1. Remove any "- Your Bookmark" rows
+        for q in kindleQuotes {
+            if let loc = q.kindleLocation?.lowercased(), loc.contains("your bookmark") {
+                deleteQuote(q)
+            }
+        }
+
+        // Helper struct for parsed Kindle location metadata
+        struct ParsedLoc {
+            var locStart: Int?
+            var locEnd: Int?
+            var page: Int?
+            var timestamp: Date?
+        }
+
+        func parseKindleMeta(_ loc: String?, fallbackDate: Date) -> ParsedLoc {
+            guard let loc, !loc.isEmpty else {
+                return ParsedLoc(locStart: nil, locEnd: nil, page: nil, timestamp: fallbackDate)
+            }
+            var start: Int?
+            var end: Int?
+            if let range = loc.range(of: #"Location[:\s\u{00A0}]+(\d+)(?:-(\d+))?"#, options: [.regularExpression, .caseInsensitive]) {
+                let sub = String(loc[range])
+                let nums = sub.components(separatedBy: CharacterSet.decimalDigits.inverted).compactMap(Int.init)
+                if let first = nums.first {
+                    start = first
+                    end = nums.count >= 2 ? nums[1] : first
+                }
+            }
+            var page: Int?
+            if let range = loc.range(of: #"page[:\s\u{00A0}]+(\d+)"#, options: [.regularExpression, .caseInsensitive]) {
+                let sub = String(loc[range])
+                let nums = sub.components(separatedBy: CharacterSet.decimalDigits.inverted).compactMap(Int.init)
+                page = nums.first
+            }
+            let ts = Self.extractClippingsDate(from: loc) ?? fallbackDate
+            return ParsedLoc(locStart: start, locEnd: end, page: page, timestamp: ts)
+        }
+
+        func longestCommonPrefixLength(_ a: String, _ b: String) -> Int {
+            var count = 0
+            for (ca, cb) in zip(a, b) {
+                if ca == cb { count += 1 } else { break }
+            }
+            return count
+        }
+
+        func isSameTypingBurst(_ prev: (Quote, ParsedLoc), _ curr: (Quote, ParsedLoc)) -> Bool {
+            if let t1 = prev.1.timestamp, let t2 = curr.1.timestamp {
+                if abs(t2.timeIntervalSince(t1)) > 240 { return false }
+            }
+            let a = prev.0.text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let b = curr.0.text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if a.isEmpty || b.isEmpty { return true }
+            if b.hasPrefix(a) || a.hasPrefix(b) { return true }
+            let lcp = longestCommonPrefixLength(a, b)
+            if lcp >= 3 { return true }
+            if min(a.count, b.count) <= 4 && lcp >= 1 { return true }
+            return false
+        }
+
+        // Partition remaining Kindle quotes into Notes vs Highlights
+        let activeKindle = kindleQuotes.filter { !removedIDs.contains($0.id) }
+        var noteItems: [(Quote, ParsedLoc)] = []
+        var highlightItems: [(Quote, ParsedLoc)] = []
+
+        for q in activeKindle {
+            let parsed = parseKindleMeta(q.kindleLocation, fallbackDate: q.createdAt)
+            if let loc = q.kindleLocation?.lowercased(), loc.contains("your note") {
+                noteItems.append((q, parsed))
+            } else {
+                highlightItems.append((q, parsed))
+            }
+        }
+
+        // 2. Collapse overlapping partial Highlight resize drafts at the same (book, locStart) within 5 min
+        var highlightsByBookLoc: [String: [(Quote, ParsedLoc)]] = [:]
+        for item in highlightItems {
+            guard let locStart = item.1.locStart else { continue }
+            let key = "\(Self.normalizedBaseBookTitle(item.0.sourceTitle))|\(locStart)"
+            highlightsByBookLoc[key, default: []].append(item)
+        }
+        for (_, group) in highlightsByBookLoc where group.count > 1 {
+            let sorted = group.sorted { a, b in
+                let t1 = a.1.timestamp ?? .distantPast
+                let t2 = b.1.timestamp ?? .distantPast
+                if t1 != t2 { return t1 < t2 }
+                return a.0.text.count < b.0.text.count
+            }
+            var kept: [(Quote, ParsedLoc)] = []
+            for item in sorted {
+                if let lastIdx = kept.indices.last {
+                    let prev = kept[lastIdx]
+                    let timeClose = abs((item.1.timestamp ?? .distantPast).timeIntervalSince(prev.1.timestamp ?? .distantPast)) <= 300
+                    let a = prev.0.text.lowercased()
+                    let b = item.0.text.lowercased()
+                    if timeClose && (b.contains(a) || a.contains(b)) {
+                        if b.count >= a.count {
+                            if item.0.note.isEmpty && !prev.0.note.isEmpty { item.0.note = prev.0.note }
+                            deleteQuote(prev.0)
+                            kept[lastIdx] = item
+                        } else {
+                            if prev.0.note.isEmpty && !item.0.note.isEmpty { prev.0.note = item.0.note }
+                            deleteQuote(item.0)
+                        }
+                        continue
+                    }
+                }
+                kept.append(item)
+            }
+        }
+
+        let liveHighlights = highlightItems.filter { !removedIDs.contains($0.0.id) }
+
+        // 3. Group "- Your Note" entries by (normalizedBook, location/page) and collapse each typing burst
+        var notesByGroup: [String: [(Quote, ParsedLoc)]] = [:]
+        for item in noteItems {
+            let bookKey = Self.normalizedBaseBookTitle(item.0.sourceTitle)
+            let locKey = item.1.locStart.map { "L\($0)" } ?? item.1.page.map { "P\($0)" } ?? "U"
+            notesByGroup["\(bookKey)|\(locKey)", default: []].append(item)
+        }
+
+        for (_, group) in notesByGroup {
+            let sorted = group.sorted { a, b in
+                let t1 = a.1.timestamp ?? .distantPast
+                let t2 = b.1.timestamp ?? .distantPast
+                if t1 != t2 { return t1 < t2 }
+                return a.0.text.count < b.0.text.count
+            }
+
+            // Split into typing bursts
+            var bursts: [[(Quote, ParsedLoc)]] = []
+            for item in sorted {
+                if var lastBurst = bursts.last, let prev = lastBurst.last, isSameTypingBurst(prev, item) {
+                    lastBurst.append(item)
+                    bursts[bursts.count - 1] = lastBurst
+                } else {
+                    bursts.append([item])
+                }
+            }
+
+            for burst in bursts {
+                guard let winner = burst.last else { continue }
+                // Delete all intermediate partial keystroke drafts in this burst
+                for draft in burst.dropLast() {
+                    deleteQuote(draft.0)
+                }
+
+                // Try to attach the final note onto its matching Highlight at the same book & location
+                let noteBook = Self.normalizedBaseBookTitle(winner.0.sourceTitle)
+                let noteLoc = winner.1.locStart
+                let notePage = winner.1.page
+
+                let matchingHighlight: Quote? = {
+                    if let noteLoc {
+                        // Exact range match first (e.g. Highlight Location 137-138 contains Note Location 138)
+                        if let exact = liveHighlights.first(where: { hl, meta in
+                            Self.normalizedBaseBookTitle(hl.sourceTitle) == noteBook
+                            && meta.locStart != nil
+                            && (meta.locStart! - 2) <= noteLoc
+                            && noteLoc <= ((meta.locEnd ?? meta.locStart!) + 2)
+                        }) {
+                            return exact.0
+                        }
+                    }
+                    if let notePage {
+                        // Unique highlight on the same page in the same book
+                        let samePage = liveHighlights.filter { hl, meta in
+                            Self.normalizedBaseBookTitle(hl.sourceTitle) == noteBook && meta.page == notePage
+                        }
+                        if samePage.count == 1 {
+                            return samePage[0].0
+                        }
+                    }
+                    return nil
+                }()
+
+                let finalNoteText = winner.0.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let hl = matchingHighlight {
+                    if !finalNoteText.isEmpty {
+                        if hl.note.isEmpty {
+                            hl.note = finalNoteText
+                        } else if !hl.note.lowercased().contains(finalNoteText.lowercased()) {
+                            hl.note += "\n" + finalNoteText
+                        }
+                    }
+                    deleteQuote(winner.0)
+                } else if finalNoteText.count <= 2 {
+                    // Drop stray 1-2 char orphan keystrokes with no highlight
+                    deleteQuote(winner.0)
+                }
+            }
+        }
+
+        return removedIDs.count
+    }
+
+    /// Deduplicates Kindle quotes & activities, then resolves any ISBN/GUID titles or missing book covers
+    /// (e.g. sideloaded EPUBs & Libby books) via Apple Books, Open Library, and Google Books.
+    func enrichMissingTitlesAndCovers(in context: ModelContext) async {
+        guard !isSyncing else { return }
+        isSyncing = true
+        progressMessage = "Cleaning up duplicates & looking up covers…"
+        defer { isSyncing = false }
+
+        let dedupBefore = deduplicateKindleData(in: context)
+
+        let allQuotes = (try? context.fetch(FetchDescriptor<Quote>())) ?? []
+        let allActivities = (try? context.fetch(FetchDescriptor<BookReadingActivity>())) ?? []
+
+        // Collect unique books that need either title resolution (ISBN/GUID) or a cover image.
+        // Pick the LONGEST highlight quote per book so GUID lookups have rich text (not a 1-word note).
+        var bookSamples: [String: (author: String, sampleQuote: String?)] = [:]
+        for q in allQuotes where q.sourceKind == .kindle {
+            if Self.needsTitleResolution(q.sourceTitle) || (q.coverImageURL?.isEmpty ?? true) {
+                let existingQuoteLen = bookSamples[q.sourceTitle]?.sampleQuote?.count ?? 0
+                if bookSamples[q.sourceTitle] == nil || q.text.count > existingQuoteLen {
+                    let author = q.sourceAuthor.isEmpty ? (bookSamples[q.sourceTitle]?.author ?? "") : q.sourceAuthor
+                    bookSamples[q.sourceTitle] = (author, q.text)
+                }
+            }
+        }
+        for act in allActivities where act.source == .kindle && !Self.isGenericKindleTitle(act.bookTitle) {
+            if Self.needsTitleResolution(act.bookTitle) || (act.coverImageURL?.isEmpty ?? true) {
+                if bookSamples[act.bookTitle] == nil {
+                    bookSamples[act.bookTitle] = (act.bookAuthor, nil)
+                }
+            }
+        }
+
+        var updatedBooks = 0
+        var resolvedIndex = 0
+        let total = bookSamples.count
+
+        for (rawTitle, info) in bookSamples {
+            resolvedIndex += 1
+            progressMessage = "Looking up \(resolvedIndex)/\(total): \(rawTitle.prefix(24))…"
+
+            guard let meta = await resolveBookMetadata(
+                rawTitle: rawTitle,
+                rawAuthor: info.author,
+                sampleQuote: info.sampleQuote
+            ) else { continue }
+
+            let newTitle = Self.needsTitleResolution(rawTitle) ? meta.title : rawTitle
+            let newAuthor = info.author.isEmpty ? meta.author : Self.normalizeAuthorForSearch(info.author)
+            let newCover = meta.coverURL
+            let palette = await ColorExtractor.shared.palette(forImageURL: newCover, fallbackHex: "#5F4B3B")
+            var affectedDayKeys = Set<String>()
+
+            for q in allQuotes where q.sourceKind == .kindle && q.sourceTitle == rawTitle {
+                q.sourceTitle = newTitle
+                q.dedupFingerprint = Quote.makeFingerprint(text: q.text, sourceTitle: newTitle, sourceKind: .kindle)
+                if !newAuthor.isEmpty { q.sourceAuthor = newAuthor }
+                if let newCover {
+                    q.coverImageURL = newCover
+                    q.keyColorHex = palette.primaryHex
+                    q.secondaryColorHex = palette.secondaryHex
+                }
+                affectedDayKeys.insert(q.diaryDayKey)
+            }
+
+            for act in allActivities where act.source == .kindle && act.bookTitle == rawTitle {
+                act.bookTitle = newTitle
+                act.dedupFingerprint = BookReadingActivity.makeFingerprint(
+                    source: .kindle,
+                    kind: act.kind,
+                    bookTitle: newTitle,
+                    dayKey: act.diaryDayKey
+                )
+                if !newAuthor.isEmpty { act.bookAuthor = newAuthor }
+                if let newCover {
+                    act.coverImageURL = newCover
+                    act.keyColorHex = palette.primaryHex
+                    act.secondaryColorHex = palette.secondaryHex
+                }
+                affectedDayKeys.insert(act.diaryDayKey)
+            }
+
+            if let newCover {
+                let allEntries = (try? context.fetch(FetchDescriptor<DiaryEntry>())) ?? []
+                for entry in allEntries where affectedDayKeys.contains(entry.dayKey) {
+                    DiaryManager.selectCover(newCover, for: entry, in: context)
+                }
+            }
+            updatedBooks += 1
+        }
+
+        // Run a second dedup pass in case resolving a GUID title merged it with an existing book
+        let dedupAfter = deduplicateKindleData(in: context)
+        let totalRemoved = dedupBefore.quotesRemoved + dedupBefore.activitiesRemoved + dedupAfter.quotesRemoved + dedupAfter.activitiesRemoved
+
+        try? context.save()
+        var parts: [String] = []
+        if totalRemoved > 0 { parts.append("removed \(totalRemoved) duplicates") }
+        if updatedBooks > 0 { parts.append("updated \(updatedBooks) book\(updatedBooks == 1 ? "" : "s")") }
+        progressMessage = parts.isEmpty
+            ? "No duplicates found and all Kindle books already have titles & covers."
+            : "Done: " + parts.joined(separator: ", ") + "."
+    }
+
+    private func importMyClippingsText(_ content: String, in context: ModelContext) async -> KindleSyncResult {
         var result = KindleSyncResult()
         let entries = content.components(separatedBy: "==========")
-        var existingFPs = Set((try? context.fetch(FetchDescriptor<Quote>()))?.map(\.dedupFingerprint) ?? [])
+        let allQuotes = (try? context.fetch(FetchDescriptor<Quote>())) ?? []
+        let allActivities = (try? context.fetch(FetchDescriptor<BookReadingActivity>())) ?? []
+
+        // Build lookup by exact fingerprint AND by normalized highlight text so previously synced
+        // Kindle Notebook highlights (whose title may include a subtitle) still get repaired to exact dates
+        var existingByFP: [String: Quote] = Dictionary(uniqueKeysWithValues: allQuotes.map { ($0.dedupFingerprint, $0) })
+        var existingKindleByText: [String: Quote] = [:]
+        for q in allQuotes where q.sourceKind == .kindle {
+            let norm = q.text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if existingKindleByText[norm] == nil {
+                existingKindleByText[norm] = q
+            }
+        }
+        var existingActivityFPs = Set(allActivities.map(\.dedupFingerprint))
+
+        // Build cover lookup from synced Kindle ASIN catalog + existing Kindle quotes/activities
+        let asinCatalog = loadASINCatalog()
+        var coverByLowerTitle: [(lowerTitle: String, coverURL: String)] = []
+        for meta in asinCatalog.values {
+            if let cover = Self.highResAmazonCoverURL(meta.coverURL) {
+                coverByLowerTitle.append((meta.title.lowercased(), cover))
+            }
+        }
+        for q in allQuotes where q.sourceKind == .kindle {
+            if let cover = Self.highResAmazonCoverURL(q.coverImageURL) {
+                coverByLowerTitle.append((q.sourceTitle.lowercased(), cover))
+            }
+        }
+        for act in allActivities where act.source == .kindle {
+            if let cover = Self.highResAmazonCoverURL(act.coverImageURL) {
+                coverByLowerTitle.append((act.bookTitle.lowercased(), cover))
+            }
+        }
+
+        func matchedCover(for title: String) -> String? {
+            let lower = title.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !lower.isEmpty else { return nil }
+            if let exact = coverByLowerTitle.first(where: { $0.lowerTitle == lower }) {
+                return exact.coverURL
+            }
+            // Substring/prefix match handles "Abundance" vs "Abundance: ..."
+            if let partial = coverByLowerTitle.first(where: { $0.lowerTitle.hasPrefix(lower) || lower.hasPrefix($0.lowerTitle) }) {
+                return partial.coverURL
+            }
+            return nil
+        }
+
+        var paletteCache: [String: (String, String)] = [:]
+        var resolvedMetaCache: [String: ResolvedBookMetadata] = [:]
+        var failedLookupTitles = Set<String>()
         var seenBooks = Set<String>()
+        var repairedCount = 0
 
         for entry in entries {
             let lines = entry
@@ -1074,36 +1943,123 @@ final class KindleSyncService: ObservableObject {
             let meta = lines[1]
             let body = lines.dropFirst(2).joined(separator: " ")
             guard !body.isEmpty else { continue }
+            if meta.lowercased().contains("your bookmark") { continue }
 
-            let (title, author) = Self.splitTitleAndAuthor(header)
+            let (rawTitle, rawAuthor) = Self.splitTitleAndAuthor(header)
+            var title = rawTitle
+            var author = Self.normalizeAuthorForSearch(rawAuthor)
+            var coverURL = matchedCover(for: rawTitle)
+
+            // Resolve ISBN/OverDrive GUID titles or missing covers (sideloaded EPUBs) via Google Books / Open Library
+            if Self.needsTitleResolution(rawTitle) || coverURL == nil {
+                if let cached = resolvedMetaCache[rawTitle] {
+                    if Self.needsTitleResolution(rawTitle) { title = cached.title }
+                    if author.isEmpty { author = cached.author }
+                    if coverURL == nil { coverURL = cached.coverURL }
+                } else if !failedLookupTitles.contains(rawTitle) {
+                    progressMessage = "Looking up book info for \(rawTitle.prefix(28))…"
+                    if let resolved = await resolveBookMetadata(rawTitle: rawTitle, rawAuthor: rawAuthor, sampleQuote: body) {
+                        resolvedMetaCache[rawTitle] = resolved
+                        if Self.needsTitleResolution(rawTitle) { title = resolved.title }
+                        if author.isEmpty { author = resolved.author }
+                        if coverURL == nil { coverURL = resolved.coverURL }
+                    } else {
+                        failedLookupTitles.insert(rawTitle)
+                    }
+                }
+            }
+
             seenBooks.insert(title)
 
             let parsedDate = Self.extractClippingsDate(from: meta)
-            let fp = Quote.makeFingerprint(text: body, sourceTitle: title, sourceKind: .kindle)
-            guard !existingFPs.contains(fp) else { continue }
-            existingFPs.insert(fp)
 
-            let quote = Quote(
-                text: body,
-                sourceTitle: title,
-                sourceAuthor: author,
-                publicationName: "Kindle",
-                keyColorHex: "#5F4B3B",
-                secondaryColorHex: "#D4C4B4",
-                sourceKind: .kindle,
-                kindleLocation: meta,
-                createdAt: parsedDate ?? Date()
-            )
-            context.insert(quote)
-            if parsedDate != nil {
-                DiaryManager.recordQuoteSaved(quote, in: context)
+            let colors: (String, String)
+            if let cached = paletteCache[title] {
+                colors = cached
+            } else {
+                let palette = await ColorExtractor.shared.palette(forImageURL: coverURL, fallbackHex: "#5F4B3B")
+                colors = (palette.primaryHex, palette.secondaryHex)
+                paletteCache[title] = colors
             }
-            result.quotesAdded += 1
+
+            let fp = Quote.makeFingerprint(text: body, sourceTitle: title, sourceKind: .kindle)
+            let normBody = body.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+            if let existing = existingByFP[fp] ?? existingKindleByText[normBody] {
+                if let coverURL, existing.coverImageURL == nil || existing.coverImageURL != coverURL {
+                    existing.coverImageURL = coverURL
+                    existing.keyColorHex = colors.0
+                    existing.secondaryColorHex = colors.1
+                }
+                if let realDate = parsedDate, existing.createdAt.diaryDayKey != realDate.diaryDayKey {
+                    let oldKey = existing.createdAt.diaryDayKey
+                    existing.createdAt = realDate
+                    DiaryManager.detachItem(
+                        quoteID: existing.id,
+                        coverURL: existing.coverImageURL,
+                        fromDayKey: oldKey,
+                        in: context
+                    )
+                    DiaryManager.recordQuoteSaved(existing, in: context)
+                    repairedCount += 1
+                }
+            } else {
+                let quote = Quote(
+                    text: body,
+                    sourceTitle: title,
+                    sourceAuthor: author,
+                    publicationName: "Kindle",
+                    coverImageURL: coverURL,
+                    keyColorHex: colors.0,
+                    secondaryColorHex: colors.1,
+                    sourceKind: .kindle,
+                    kindleLocation: meta,
+                    createdAt: parsedDate ?? Date()
+                )
+                context.insert(quote)
+                existingByFP[fp] = quote
+                existingKindleByText[normBody] = quote
+                if parsedDate != nil {
+                    DiaryManager.recordQuoteSaved(quote, in: context)
+                }
+                result.quotesAdded += 1
+            }
+
+            // Also stamp a BookReadingActivity on that exact highlight date so the book card appears in Diary
+            if let realDate = parsedDate {
+                let actFP = BookReadingActivity.makeFingerprint(
+                    source: .kindle,
+                    kind: .highlight,
+                    bookTitle: title,
+                    dayKey: realDate.diaryDayKey
+                )
+                if !existingActivityFPs.contains(actFP) {
+                    existingActivityFPs.insert(actFP)
+                    let activity = BookReadingActivity(
+                        bookTitle: title,
+                        bookAuthor: author,
+                        coverImageURL: coverURL,
+                        keyColorHex: colors.0,
+                        secondaryColorHex: colors.1,
+                        source: .kindle,
+                        kind: .highlight,
+                        activityDate: realDate
+                    )
+                    context.insert(activity)
+                    DiaryManager.recordBookActivity(activity, in: context)
+                    result.readingDaysAdded += 1
+                }
+            }
         }
 
         result.booksScanned = seenBooks.count
+        _ = deduplicateKindleData(in: context)
         try? context.save()
-        progressMessage = "Imported \(result.quotesAdded) Kindle highlights from \(result.booksScanned) books."
+        if result.quotesAdded > 0 {
+            NotionSyncService.shared.autoSyncNewQuotesIfEnabled(in: context)
+        }
+        let repairedNote = repairedCount > 0 ? " (moved \(repairedCount) existing highlights to exact dates)" : ""
+        progressMessage = "Imported \(result.quotesAdded) Kindle highlights across \(result.booksScanned) books\(repairedNote)."
         return result
     }
 
@@ -1142,6 +2098,9 @@ final class KindleSyncService: ObservableObject {
 
         result.booksScanned = 1
         try? context.save()
+        if result.quotesAdded > 0 {
+            NotionSyncService.shared.autoSyncNewQuotesIfEnabled(in: context)
+        }
         progressMessage = "Imported \(result.quotesAdded) highlights from \(bookTitle)."
         return result
     }
@@ -1247,5 +2206,59 @@ private final class BackgroundProgressDelegate: NSObject, WKNavigationDelegate {
               host.contains("read.amazon.") else { return }
         didTrigger = true
         onReady(webView)
+    }
+}
+
+// MARK: - RFC 4180 CSV Parser
+
+enum CSVParser {
+    static func parse(_ content: String) -> [[String]] {
+        var rows: [[String]] = []
+        var currentRow: [String] = []
+        var currentField = ""
+        var inQuotes = false
+
+        let chars = Array(content)
+        var i = 0
+        while i < chars.count {
+            let c = chars[i]
+            if inQuotes {
+                if c == "\"" {
+                    if i + 1 < chars.count && chars[i + 1] == "\"" {
+                        currentField.append("\"")
+                        i += 1
+                    } else {
+                        inQuotes = false
+                    }
+                } else {
+                    currentField.append(c)
+                }
+            } else {
+                if c == "\"" {
+                    inQuotes = true
+                } else if c == "," {
+                    currentRow.append(currentField)
+                    currentField = ""
+                } else if c == "\n" || c == "\r" {
+                    if c == "\r" && i + 1 < chars.count && chars[i + 1] == "\n" {
+                        i += 1
+                    }
+                    currentRow.append(currentField)
+                    if !currentRow.allSatisfy({ $0.trimmingCharacters(in: .whitespaces).isEmpty }) {
+                        rows.append(currentRow)
+                    }
+                    currentRow = []
+                    currentField = ""
+                } else {
+                    currentField.append(c)
+                }
+            }
+            i += 1
+        }
+        if !currentField.isEmpty || !currentRow.isEmpty {
+            currentRow.append(currentField)
+            rows.append(currentRow)
+        }
+        return rows
     }
 }

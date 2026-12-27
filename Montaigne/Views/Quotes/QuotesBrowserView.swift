@@ -20,7 +20,9 @@ struct QuotesBrowserView: View {
     @State private var searchText = ""
     @State private var activeQuoteID: UUID?
     @State private var showingKindleSync = false
+    @State private var showingNotionSync = false
     @State private var copiedQuoteID: UUID?
+    @ObservedObject private var notionSync = NotionSyncService.shared
 
     private var filteredQuotes: [Quote] {
         allQuotes.filter { q in
@@ -97,7 +99,23 @@ struct QuotesBrowserView: View {
             .navigationTitle("Quotes")
             .searchable(text: $searchText, prompt: "Search passages, authors, or books")
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        showingNotionSync = true
+                    } label: {
+                        if notionSync.isSyncing {
+                            ProgressView()
+                        } else {
+                            Label(
+                                "Sync to Notion",
+                                systemImage: NotionKeychainStore.hasToken
+                                    ? "square.and.arrow.up.on.square.fill"
+                                    : "square.and.arrow.up.on.square"
+                            )
+                        }
+                    }
+                    .accessibilityLabel("Sync Quotes to Notion")
+
                     Button {
                         showingKindleSync = true
                     } label: {
@@ -107,6 +125,9 @@ struct QuotesBrowserView: View {
             }
             .sheet(isPresented: $showingKindleSync) {
                 KindleSyncSheet()
+            }
+            .sheet(isPresented: $showingNotionSync) {
+                NotionSyncSheet()
             }
         }
     }
@@ -179,13 +200,9 @@ struct QuotesBrowserView: View {
             Divider()
 
             HStack(alignment: .center, spacing: 10) {
-                if let coverStr = quote.coverImageURL, let url = URL(string: coverStr) {
-                    AsyncImage(url: url) { phase in
-                        if case .success(let img) = phase {
-                            img.resizable().aspectRatio(contentMode: .fill)
-                        } else {
-                            cardAccent.opacity(0.2)
-                        }
+                if let coverStr = quote.coverImageURL, !coverStr.isEmpty {
+                    MontaigneCoverImage(urlString: coverStr) {
+                        cardAccent.opacity(0.2)
                     }
                     .frame(width: 34, height: 44)
                     .clipShape(RoundedRectangle(cornerRadius: 6))

@@ -15,6 +15,7 @@ struct LibraryView: View {
     @State private var filter: LibraryFilter = .saved
     @State private var showingAccountsHub = false
     @State private var showingAddSource = false
+    @State private var showingSFPLHub = false
 
     private var savedIssues: [IssuePlaylist] {
         allIssues.filter(\.isSavedToLibrary)
@@ -46,7 +47,31 @@ struct LibraryView: View {
                                 Text("Subscriptions & Book Syncs")
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(AppTheme.primaryInk)
-                                Text("Substack, Atlantic, NYT, Kindle, Goodreads & Margins")
+                                Text("Substack, Kindle & Magazines")
+                                    .font(.caption)
+                                    .foregroundStyle(AppTheme.secondaryInk)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 4)
+                    }
+
+                    Button {
+                        showingSFPLHub = true
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "building.columns.fill")
+                                .font(.title3)
+                                .foregroundStyle(Color(hex: "#2C5E7A"))
+                                .frame(width: 28)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("SF Public Library")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(AppTheme.primaryInk)
+                                Text("Pull & browse eMagazines via Flipster")
                                     .font(.caption)
                                     .foregroundStyle(AppTheme.secondaryInk)
                             }
@@ -73,6 +98,14 @@ struct LibraryView: View {
                                         .foregroundStyle(AppTheme.secondaryInk)
                                 }
                                 .padding(.vertical, 2)
+                            }
+                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                Button(role: .destructive) {
+                                    DefaultPublications.deleteIssue(issue, in: modelContext)
+                                    try? modelContext.save()
+                                } label: {
+                                    Label("Remove", systemImage: "trash")
+                                }
                             }
                         }
                     }
@@ -140,6 +173,9 @@ struct LibraryView: View {
             }
             .sheet(isPresented: $showingAccountsHub) {
                 AccountConnectionsView()
+            }
+            .sheet(isPresented: $showingSFPLHub) {
+                SFPLLibrarySheet()
             }
             .sheet(isPresented: $showingAddSource) {
                 AddSourceSheet()

@@ -44,7 +44,14 @@ final class FeedService: ObservableObject {
                 return
             }
 
-            let items = RSSFeedParser.parse(data: data)
+            let parsedFeed = RSSFeedParser.parseFeed(data: data)
+            // Use RSS channel logos for Substacks (square icons); newspapers often put wide 250x40 mastheads in RSS <image>
+            if publication.category == .substack,
+               let feedLogo = parsedFeed.logoURL, !feedLogo.isEmpty,
+               (publication.logoImageURL?.isEmpty ?? true) {
+                publication.logoImageURL = feedLogo
+            }
+            let items = parsedFeed.items
             guard !items.isEmpty else { return }
 
             let calendar = Calendar.current
@@ -286,8 +293,15 @@ final class FeedService: ObservableObject {
 
 /// Lightweight, dependency-free RSS 2.0 & Atom parser using Foundation's XMLParser.
 final class RSSFeedParser: NSObject, XMLParserDelegate {
+    struct ParsedFeed: Sendable {
+        var logoURL: String?
+        var items: [ParsedFeedItem]
+    }
+
     private var items: [ParsedFeedItem] = []
     private var insideItem = false
+    private var insideChannelImage = false
+    private var channelLogoURL = ""
     private var currentElement = ""
 
     private var title = ""
@@ -299,11 +313,19 @@ final class RSSFeedParser: NSObject, XMLParserDelegate {
     private var pubDateString = ""
 
     static func parse(data: Data) -> [ParsedFeedItem] {
+        parseFeed(data: data).items
+    }
+
+    static func parseFeed(data: Data) -> ParsedFeed {
         let parserDelegate = RSSFeedParser()
         let parser = XMLParser(data: data)
         parser.delegate = parserDelegate
         parser.parse()
-        return parserDelegate.items
+        let cleanedLogo = parserDelegate.channelLogoURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        return ParsedFeed(
+            logoURL: cleanedLogo.hasPrefix("http") ? cleanedLogo : nil,
+            items: parserDelegate.items
+        )
     }
 
     func parser(
@@ -325,6 +347,12 @@ final class RSSFeedParser: NSObject, XMLParserDelegate {
             contentEncoded = ""
             imageURL = ""
             pubDateString = ""
+        } else if !insideItem {
+            if lower == "image" {
+                insideChannelImage = true
+            } else if lower == "itunes:image", let href = attributeDict["href"], channelLogoURL.isEmpty {
+                channelLogoURL = href
+            }
         } else if insideItem {
             if lower == "link", let href = attributeDict["href"], link.isEmpty {
                 let rel = attributeDict["rel"] ?? "alternate"
@@ -343,7 +371,14 @@ final class RSSFeedParser: NSObject, XMLParserDelegate {
     }
 
     func parser(_ parser: XMLParser, foundCharacters string: String) {
-        guard insideItem else { return }
+        if !insideItem {
+            if (insideChannelImage && currentElement == "url") || currentElement == "icon" || currentElement == "logo" {
+                if channelLogoURL.isEmpty || !channelLogoURL.hasPrefix("http") || currentElement == "url" {
+                    channelLogoURL += string
+                }
+            }
+            return
+        }
         switch currentElement {
         case "title":
             title += string
@@ -387,6 +422,9 @@ final class RSSFeedParser: NSObject, XMLParserDelegate {
         qualifiedName qName: String?
     ) {
         let lower = elementName.lowercased()
+        if lower == "image" && !insideItem {
+            insideChannelImage = false
+        }
         if lower == "item" || lower == "entry" {
             insideItem = false
 
