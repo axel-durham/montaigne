@@ -2,8 +2,8 @@ import SwiftUI
 import WebKit
 
 /// Shared-session WKWebView wrapper (using WKWebsiteDataStore.default()) so signing into Substack,
-/// The Atlantic, The New York Times, or Amazon Kindle works once across reading, offline downloads,
-/// and Kindle sync. Injects a lightweight selection observer to enable one-tap quote saving.
+/// The Atlantic, The New York Times, or literary magazines works once across reading and offline
+/// downloads. Injects a lightweight selection observer to enable one-tap quote saving.
 struct AuthenticatedWebView: UIViewRepresentable {
     let url: URL
     var enableSelectionBridge: Bool = true

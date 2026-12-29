@@ -11,8 +11,7 @@ struct MontaigneApp: App {
             IssuePlaylist.self,
             Article.self,
             Quote.self,
-            DiaryEntry.self,
-            BookReadingActivity.self
+            DiaryEntry.self
         ])
         let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: false)
         do {
@@ -21,9 +20,6 @@ struct MontaigneApp: App {
             Task { @MainActor in
                 DefaultPublications.seedIfNeeded(in: container.mainContext)
                 DefaultPublications.migrateLegacyNewYorkerIfNeeded(in: container.mainContext)
-                if KindleSyncService.shared.cleanKindlePartialNotes(in: container.mainContext) > 0 {
-                    try? container.mainContext.save()
-                }
             }
         } catch {
             fatalError("Failed to initialize Montaigne SwiftData container: \(error)")

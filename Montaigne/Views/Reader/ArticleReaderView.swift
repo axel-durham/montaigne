@@ -2,241 +2,508 @@ import SwiftData
 import SwiftUI
 import WebKit
 
-/// Dual-mode editorial reader:
-/// 1. Clean Reader Mode (offline/RSS text in warm New York serif, tap any paragraph to save a quote)
-/// 2. Live Web Mode (authenticated WKWebView for Substack, The Atlantic, NYT, etc., with floating
-///    "Save Quote" pill when highlighting text and "Save Offline" capture)
+/// Celine Nguyen's editorial Reader & morphing floating Liquid Glass toolbar:
+/// - Crisp white reading sheet framed inside the article's subtle k-means color wash
+/// - Native-feel text highlighting ("Save quote") in Live Web mode & tap-paragraph quote saving in Reader mode
+/// - Morphing floating bottom glass toolbar (inspired by Celine's 1,300-word animation):
+///   - Expanded: [Cover] [📖 Reader/Web] [❝ Quotes] [••• More]
+///   - Cover tap morphs smoothly into: [Cover  Your library · 1 of N  ↑ ↓] [•••]
+///   - Scroll down collapses cleanly into compact: [🔗 domain.com  👓]
+/// - Per-article k-means tinted Quotes view
 struct ArticleReaderView: View {
     @Environment(\.modelContext) private var modelContext
-    @Bindable var article: Article
+    @Environment(\.dismiss) private var dismiss
+
+    private let queue: [Article]
+    private let queueName: String
+
+    @State private var currentArticle: Article
 
     private struct QuoteDraft: Identifiable {
         let id = UUID()
         let text: String
     }
 
+    private enum ToolbarMode: Equatable {
+        case expanded
+        case queueSwitcher
+        case compact
+    }
+
+    @Namespace private var toolbarNS
+
     @State private var useWebView: Bool = false
     @State private var fontSize: CGFloat = 18
     @State private var selectedWebQuote: String = ""
     @State private var activeQuoteDraft: QuoteDraft?
-    @State private var showingSavedQuotesSheet = false
+    @State private var showingArticleQuotes = false
     @State private var liveWebView: WKWebView?
     @State private var toastMessage: String?
     @State private var didRestoreReaderScroll = false
+    @State private var toolbarMode: ToolbarMode = .expanded
+    @State private var lastScrollRatio: Double = 0
+
+    init(article: Article, queue: [Article] = [], queueName: String = "Your library") {
+        _currentArticle = State(initialValue: article)
+        self.queue = queue.contains(where: { $0.id == article.id }) ? queue : [article]
+        self.queueName = queueName
+    }
+
+    private var currentIndex: Int {
+        queue.firstIndex(where: { $0.id == currentArticle.id }) ?? 0
+    }
+
+    private var canStepPrevious: Bool { currentIndex > 0 }
+    private var canStepNext: Bool { currentIndex + 1 < queue.count }
+
+    private var displayDomain: String {
+        DateFormatters.shortDisplayURL(currentArticle.url)?.host ?? currentArticle.publicationName
+    }
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            Group {
-                if useWebView || !article.isAvailableOffline {
-                    webReaderBody
-                } else {
-                    cleanReaderBody
+            // Subtle k-means color frame behind status bar and sheet edges
+            Color.luminousWash(hex: currentArticle.keyColorHex, intensity: 0.24)
+                .ignoresSafeArea()
+                .animation(.easeInOut(duration: 0.4), value: currentArticle.keyColorHex)
+
+            // Framed crisp white reading sheet
+            VStack(spacing: 0) {
+                Group {
+                    if useWebView || !currentArticle.isAvailableOffline {
+                        webReaderBody
+                    } else {
+                        cleanReaderBody
+                    }
                 }
             }
+            .background(AppTheme.cardSurface)
+            .clipShape(UnevenRoundedRectangle(topLeadingRadius: 22, bottomLeadingRadius: 0, bottomTrailingRadius: 0, topTrailingRadius: 22))
+            .shadow(color: .black.opacity(0.06), radius: 12, y: -2)
+            .padding(.top, 6)
+            .ignoresSafeArea(edges: .bottom)
 
-            if !selectedWebQuote.isEmpty && (useWebView || !article.isAvailableOffline) {
+            // Floating top back pill (hidden while deeply scrolled in compact mode)
+            if toolbarMode != .compact {
+                VStack {
+                    HStack {
+                        GlassCircleButton(systemName: "chevron.left", size: 38, iconSize: 15) {
+                            dismiss()
+                        }
+                        Spacer()
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 14)
+                    Spacer()
+                }
+                .transition(.opacity)
+            }
+
+            // Floating "Save quote" action pill when text is highlighted in Web mode
+            if !selectedWebQuote.isEmpty && (useWebView || !currentArticle.isAvailableOffline) {
                 Button {
                     activeQuoteDraft = QuoteDraft(text: selectedWebQuote)
                 } label: {
-                    Label("Save Quote", systemImage: "quote.opening")
-                        .font(.subheadline.weight(.semibold))
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 11)
-                        .background(Color(hex: article.keyColorHex))
-                        .foregroundStyle(.white)
-                        .clipShape(Capsule())
-                        .shadow(color: .black.opacity(0.22), radius: 10, y: 4)
+                    HStack(spacing: 12) {
+                        Label("Save quote", systemImage: "quote.opening")
+                            .font(.system(size: 14, weight: .semibold))
+                        Divider().frame(height: 14)
+                        Button("Copy") {
+                            UIPasteboard.general.string = selectedWebQuote
+                            selectedWebQuote = ""
+                            showToast("Copied passage")
+                        }
+                        .font(.system(size: 14, weight: .medium))
+                    }
+                    .foregroundStyle(AppTheme.primaryInk)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 11)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(Capsule().stroke(Color.white.opacity(0.75), lineWidth: 0.8))
+                    .shadow(color: .black.opacity(0.16), radius: 14, y: 5)
                 }
-                .padding(.bottom, 22)
+                .buttonStyle(.plain)
+                .padding(.bottom, 86)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
+            // Subtle feedback toast
             if let toastMessage {
                 Text(toastMessage)
                     .font(.footnote.weight(.medium))
+                    .foregroundStyle(AppTheme.primaryInk)
                     .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .background(.ultraThinMaterial)
-                    .clipShape(Capsule())
-                    .shadow(radius: 6)
-                    .padding(.bottom, 24)
-                    .transition(.opacity)
+                    .padding(.vertical, 9)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(Capsule().stroke(Color.white.opacity(0.65), lineWidth: 0.7))
+                    .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
+                    .padding(.bottom, 86)
+                    .transition(.opacity.combined(with: .scale(scale: 0.95)))
             }
+
+            // Signature morphing Liquid Glass bottom reader toolbar
+            morphingBottomToolbar
+                .padding(.bottom, 16)
         }
-        .background(AppTheme.paperBackground)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                Picker("Mode", selection: $useWebView) {
-                    Text("Reader").tag(false)
-                    Text("Web").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 150)
-            }
-
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                Button {
-                    showingSavedQuotesSheet = true
-                } label: {
-                    Image(systemName: article.quotes.isEmpty ? "quote.bubble" : "quote.bubble.fill")
-                }
-
-                Menu {
-                    Button {
-                        toggleSaved()
-                    } label: {
-                        Label(
-                            article.isSaved ? "Saved in Library" : "Save to Library & Diary",
-                            systemImage: article.isSaved ? "bookmark.fill" : "bookmark"
-                        )
-                    }
-
-                    Button {
-                        toggleFinished()
-                    } label: {
-                        Label(
-                            article.isRead ? "Mark Unread" : "Mark as Finished",
-                            systemImage: article.isRead ? "circle" : "checkmark.circle.fill"
-                        )
-                    }
-
-                    Divider()
-
-                    Button {
-                        captureFromLiveWebViewOrQueue()
-                    } label: {
-                        Label(
-                            article.isAvailableOffline ? "Re-capture Offline Copy" : "Save Offline Copy",
-                            systemImage: "arrow.down.circle"
-                        )
-                    }
-
-                    if !useWebView && article.isAvailableOffline {
-                        Divider()
-                        Button {
-                            fontSize = min(26, fontSize + 2)
-                        } label: {
-                            Label("Larger Text", systemImage: "textformat.size.larger")
-                        }
-                        Button {
-                            fontSize = max(14, fontSize - 2)
-                        } label: {
-                            Label("Smaller Text", systemImage: "textformat.size.smaller")
-                        }
-                    }
-
-                    Divider()
-
-                    Button {
-                        activeQuoteDraft = QuoteDraft(text: "")
-                    } label: {
-                        Label("Add Quote Manually", systemImage: "plus.bubble")
-                    }
-
-                    if let shareURL = URL(string: article.url) {
-                        ShareLink(item: shareURL) {
-                            Label("Share Link", systemImage: "square.and.arrow.up")
-                        }
-                    }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                }
-            }
-        }
+        .toolbar(.hidden, for: .navigationBar)
         .onAppear {
-            article.lastOpenedAt = Date()
-            if !article.isAvailableOffline {
-                useWebView = true
-            }
-            if article.readProgress < 0.05 && !article.isRead {
-                article.readProgress = 0.08
-            }
-            // Upgrade any previously cached RSS text/title/excerpt that still has raw HTML entities
-            if let cached = article.cachedPlainText, cached.contains("&") {
-                let decoded = FeedService.decodeHTMLEntities(cached)
-                if decoded != cached {
-                    article.cachedPlainText = decoded
-                }
-            }
-            if article.title.contains("&") {
-                article.title = FeedService.decodeHTMLEntities(article.title)
-            }
-            if article.excerpt.contains("&") {
-                article.excerpt = FeedService.decodeHTMLEntities(article.excerpt)
-            }
-            try? modelContext.save()
+            MontaigneChromeState.shared.isTabBarHidden = true
+            prepareCurrentArticle()
         }
         .onDisappear {
+            MontaigneChromeState.shared.isTabBarHidden = false
             try? modelContext.save()
+        }
+        .onChange(of: currentArticle.id) { _, _ in
+            didRestoreReaderScroll = false
+            selectedWebQuote = ""
+            prepareCurrentArticle()
         }
         .sheet(item: $activeQuoteDraft) { draft in
             QuoteComposerSheet(
                 initialText: draft.text,
-                sourceTitle: article.title,
+                sourceTitle: currentArticle.title,
                 onSave: { text, note in
                     saveQuote(text: text, note: note)
                 }
             )
         }
-        .sheet(isPresented: $showingSavedQuotesSheet) {
-            articleQuotesSheet
+        .fullScreenCover(isPresented: $showingArticleQuotes) {
+            PerArticleQuotesView(
+                article: currentArticle,
+                onAddQuote: {
+                    showingArticleQuotes = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                        activeQuoteDraft = QuoteDraft(text: "")
+                    }
+                }
+            )
+        }
+    }
+
+    // MARK: - Morphing Liquid Glass Bottom Toolbar (Video 2 Animation)
+
+    private var morphingBottomToolbar: some View {
+        Group {
+            switch toolbarMode {
+            case .compact:
+                // Minimal collapsed pill: [🔗 newyorker.com  👓]
+                HStack(spacing: 10) {
+                    Button {
+                        withAnimation(.spring(response: 0.36, dampingFraction: 0.82)) {
+                            toolbarMode = .expanded
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "link")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(AppTheme.secondaryInk)
+                            Text(displayDomain)
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(AppTheme.primaryInk)
+                                .lineLimit(1)
+                        }
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        toggleReaderWebMode()
+                    } label: {
+                        Image(systemName: "eyeglasses")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(useWebView ? AppTheme.secondaryInk : AppTheme.primaryInk)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().stroke(Color.white.opacity(0.65), lineWidth: 0.75))
+                .shadow(color: .black.opacity(0.14), radius: 14, y: 6)
+                .matchedGeometryEffect(id: "readerToolbarShell", in: toolbarNS)
+                .transition(.scale(scale: 0.92).combined(with: .opacity))
+
+            case .expanded:
+                // 4 floating glass pills: [Cover] [📖] [❝] [•••]
+                HStack(spacing: 10) {
+                    // 1. Cover pill -> taps to morph into queue switcher
+                    Button {
+                        withAnimation(.spring(response: 0.38, dampingFraction: 0.80)) {
+                            toolbarMode = .queueSwitcher
+                        }
+                    } label: {
+                        coverThumbPill
+                            .matchedGeometryEffect(id: "coverThumb", in: toolbarNS)
+                            .padding(5)
+                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+                            .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.white.opacity(0.65), lineWidth: 0.75))
+                            .shadow(color: .black.opacity(0.12), radius: 12, y: 5)
+                    }
+                    .buttonStyle(.plain)
+                    .matchedGeometryEffect(id: "switcherPill", in: toolbarNS)
+
+                    // 2. Wide Reader / Web mode toggle pill
+                    Button {
+                        toggleReaderWebMode()
+                    } label: {
+                        Image(systemName: useWebView ? "book.closed.fill" : "book.fill")
+                            .font(.system(size: 17, weight: .medium))
+                            .foregroundStyle(AppTheme.primaryInk)
+                            .frame(width: 96, height: 48)
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .overlay(Capsule().stroke(Color.white.opacity(0.65), lineWidth: 0.75))
+                            .shadow(color: .black.opacity(0.12), radius: 12, y: 5)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(useWebView ? "Switch to Clean Reader" : "Switch to Web View")
+
+                    // 3. Per-article Quotes circle
+                    Button {
+                        showingArticleQuotes = true
+                    } label: {
+                        ZStack(alignment: .topTrailing) {
+                            Image(systemName: "quote.opening")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(AppTheme.primaryInk)
+                                .frame(width: 48, height: 48)
+                                .background(.ultraThinMaterial, in: Circle())
+                                .overlay(Circle().stroke(Color.white.opacity(0.65), lineWidth: 0.75))
+                                .shadow(color: .black.opacity(0.12), radius: 12, y: 5)
+
+                            if !currentArticle.quotes.isEmpty {
+                                Text("\(currentArticle.quotes.count)")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(Color(hex: currentArticle.keyColorHex), in: Capsule())
+                                    .offset(x: 3, y: -2)
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Article Quotes")
+
+                    // 4. More menu circle
+                    moreOptionsMenu
+                }
+                .matchedGeometryEffect(id: "readerToolbarShell", in: toolbarNS)
+
+            case .queueSwitcher:
+                // Morphed wide switcher pill: [Cover  Your library · 1 of N  ↑ ↓] + [•••]
+                HStack(spacing: 10) {
+                    HStack(spacing: 12) {
+                        Button {
+                            withAnimation(.spring(response: 0.36, dampingFraction: 0.82)) {
+                                toolbarMode = .expanded
+                            }
+                        } label: {
+                            coverThumbPill
+                                .matchedGeometryEffect(id: "coverThumb", in: toolbarNS)
+                        }
+                        .buttonStyle(.plain)
+
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(queueName)
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(AppTheme.primaryInk)
+                                .lineLimit(1)
+                            Text("\(currentIndex + 1) of \(queue.count)")
+                                .font(.system(size: 12))
+                                .foregroundStyle(AppTheme.secondaryInk)
+                        }
+
+                        Spacer(minLength: 8)
+
+                        HStack(spacing: 14) {
+                            Button {
+                                if canStepPrevious {
+                                    withAnimation(.easeInOut(duration: 0.2)) {
+                                        currentArticle = queue[currentIndex - 1]
+                                    }
+                                }
+                            } label: {
+                                Image(systemName: "arrow.up")
+                                    .font(.system(size: 15, weight: .medium))
+                                    .foregroundStyle(canStepPrevious ? AppTheme.primaryInk : AppTheme.tertiaryInk)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(!canStepPrevious)
+
+                            Button {
+                                if canStepNext {
+                                    withAnimation(.easeInOut(duration: 0.2)) {
+                                        currentArticle = queue[currentIndex + 1]
+                                    }
+                                }
+                            } label: {
+                                Image(systemName: "arrow.down")
+                                    .font(.system(size: 15, weight: .medium))
+                                    .foregroundStyle(canStepNext ? AppTheme.primaryInk : AppTheme.tertiaryInk)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(!canStepNext)
+                        }
+                        .padding(.trailing, 8)
+                    }
+                    .padding(5)
+                    .frame(height: 48)
+                    .frame(maxWidth: 266)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.65), lineWidth: 0.75))
+                    .shadow(color: .black.opacity(0.14), radius: 14, y: 6)
+                    .matchedGeometryEffect(id: "switcherPill", in: toolbarNS)
+
+                    moreOptionsMenu
+                }
+                .matchedGeometryEffect(id: "readerToolbarShell", in: toolbarNS)
+            }
+        }
+        .padding(.horizontal, 18)
+    }
+
+    private var coverThumbPill: some View {
+        MontaigneCoverImage(urlString: currentArticle.coverImageURL ?? currentArticle.issue?.coverImageURL) {
+            LinearGradient(
+                colors: [
+                    Color(hex: currentArticle.keyColorHex).opacity(0.85),
+                    Color(hex: currentArticle.keyColorHex).opacity(0.45)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            .overlay {
+                Image(systemName: "doc.text")
+                    .font(.caption)
+                    .foregroundStyle(.white)
+            }
+        }
+        .frame(width: 38, height: 38)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+
+    private var moreOptionsMenu: some View {
+        Menu {
+            Button {
+                toggleSaved()
+            } label: {
+                Label(
+                    currentArticle.isSaved ? "Saved in Library" : "Save to Library & Diary",
+                    systemImage: currentArticle.isSaved ? "bookmark.fill" : "bookmark"
+                )
+            }
+
+            Button {
+                toggleFinished()
+            } label: {
+                Label(
+                    currentArticle.isRead ? "Mark Unread" : "Mark as Finished",
+                    systemImage: currentArticle.isRead ? "circle" : "checkmark.circle.fill"
+                )
+            }
+
+            Divider()
+
+            Button {
+                captureFromLiveWebViewOrQueue()
+            } label: {
+                Label(
+                    currentArticle.isAvailableOffline ? "Re-capture Offline Copy" : "Save Offline Copy",
+                    systemImage: "arrow.down.circle"
+                )
+            }
+
+            if !useWebView && currentArticle.isAvailableOffline {
+                Divider()
+                Button {
+                    fontSize = min(26, fontSize + 2)
+                } label: {
+                    Label("Larger Text", systemImage: "textformat.size.larger")
+                }
+                Button {
+                    fontSize = max(14, fontSize - 2)
+                } label: {
+                    Label("Smaller Text", systemImage: "textformat.size.smaller")
+                }
+            }
+
+            Divider()
+
+            Button {
+                activeQuoteDraft = QuoteDraft(text: "")
+            } label: {
+                Label("Add Quote Manually", systemImage: "plus.bubble")
+            }
+
+            if let shareURL = URL(string: currentArticle.url) {
+                ShareLink(item: shareURL) {
+                    Label("Share Link", systemImage: "square.and.arrow.up")
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(AppTheme.primaryInk)
+                .frame(width: 48, height: 48)
+                .background(.ultraThinMaterial, in: Circle())
+                .overlay(Circle().stroke(Color.white.opacity(0.65), lineWidth: 0.75))
+                .shadow(color: .black.opacity(0.12), radius: 12, y: 5)
         }
     }
 
     // MARK: - Clean Offline Reader
 
     private var cleanReaderBody: some View {
-        let paragraphs = (article.cachedPlainText ?? "")
+        let paragraphs = (currentArticle.cachedPlainText ?? "")
             .components(separatedBy: "\n\n")
             .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
         return ScrollViewReader { proxy in
-            ScrollView {
+            ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 20) {
+                    // Editorial masthead header
                     VStack(alignment: .leading, spacing: 10) {
-                        Text(article.publicationName.uppercased())
-                            .font(.caption.weight(.semibold))
-                            .tracking(1.1)
-                            .foregroundStyle(Color(hex: article.keyColorHex))
+                        Text(currentArticle.publicationName.uppercased())
+                            .font(.system(size: 11, weight: .bold))
+                            .tracking(1.3)
+                            .foregroundStyle(Color(hex: currentArticle.keyColorHex))
 
-                        Text(article.title)
+                        Text(currentArticle.title)
                             .font(AppTheme.serifTitle(28, weight: .bold))
                             .foregroundStyle(AppTheme.primaryInk)
 
-                        HStack(spacing: 8) {
-                            if !article.author.isEmpty {
-                                Text(article.author)
+                        HStack(spacing: 6) {
+                            if !currentArticle.author.isEmpty {
+                                Text(currentArticle.author)
                             }
-                            if let date = article.publishedAt {
+                            if let date = currentArticle.publishedAt {
                                 Text("·")
                                 Text(DateFormatters.shortDate.string(from: date))
                             }
                             Text("·")
-                            Text("\(article.estimatedMinutes) min read")
+                            Text("\(currentArticle.estimatedMinutes) min read")
                         }
                         .font(.subheadline)
                         .foregroundStyle(AppTheme.secondaryInk)
                     }
+                    .padding(.top, 52)
 
-                    if let coverURL = article.coverImageURL, !coverURL.isEmpty {
+                    if let coverURL = currentArticle.coverImageURL, !coverURL.isEmpty {
                         MontaigneCoverImage(urlString: coverURL) {
                             EmptyView()
                         }
-                        .frame(maxHeight: 230)
+                        .frame(maxHeight: 240)
                         .clipShape(RoundedRectangle(cornerRadius: 12))
                     }
 
-                    Text("Tip: tap any paragraph to save it as a quote in your Reading Diary.")
+                    Text("Tap any paragraph to save it as a quote.")
                         .font(.caption)
                         .foregroundStyle(AppTheme.secondaryInk)
                         .padding(.vertical, 6)
                         .padding(.horizontal, 12)
-                        .background(Color(hex: article.keyColorHex).opacity(0.09))
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .background(Color.luminousWash(hex: currentArticle.keyColorHex, intensity: 0.20))
+                        .clipShape(Capsule())
 
-                    // LazyVStack ensures `.onAppear` only fires as the reader actually scrolls down,
-                    // instead of firing on every paragraph immediately on open.
                     LazyVStack(alignment: .leading, spacing: 20) {
                         ForEach(Array(paragraphs.enumerated()), id: \.offset) { index, paragraph in
                             readerParagraphView(paragraph)
@@ -249,9 +516,7 @@ struct ArticleReaderView: View {
                                 .onAppear {
                                     guard didRestoreReaderScroll, paragraphs.count > 1 else { return }
                                     let ratio = Double(index + 1) / Double(paragraphs.count)
-                                    if index > 0 && ratio > article.readProgress {
-                                        article.readProgress = min(0.95, ratio)
-                                    }
+                                    handleScrollRatioChange(ratio)
                                 }
                         }
 
@@ -261,33 +526,41 @@ struct ArticleReaderView: View {
                             toggleFinished()
                         } label: {
                             HStack {
-                                Image(systemName: article.isRead ? "checkmark.circle.fill" : "checkmark.circle")
-                                Text(article.isRead ? "Finished Reading" : "Mark Piece as Finished")
+                                Image(systemName: currentArticle.isRead ? "checkmark.circle.fill" : "checkmark.circle")
+                                Text(currentArticle.isRead ? "Finished Reading" : "Mark Piece as Finished")
                             }
-                            .font(.headline)
+                            .font(.system(size: 16, weight: .semibold))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 14)
-                            .background(article.isRead ? AppTheme.accentSage : Color(hex: article.keyColorHex))
-                            .foregroundStyle(.white)
-                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                            .background(currentArticle.isRead ? AppTheme.accentSage : AppTheme.primaryInk)
+                            .foregroundStyle(AppTheme.paperBackground)
+                            .clipShape(Capsule())
                         }
-                        .padding(.bottom, 40)
+                        .padding(.bottom, 108)
                         .onAppear {
                             guard didRestoreReaderScroll else { return }
                             if paragraphs.count >= 4 {
-                                article.readProgress = 1.0
-                                article.isRead = true
+                                currentArticle.readProgress = 1.0
+                                currentArticle.isRead = true
                             }
                         }
                     }
                 }
-                .padding(.horizontal, 22)
-                .padding(.top, 18)
+                .padding(.horizontal, 24)
             }
+            .simultaneousGesture(
+                TapGesture().onEnded {
+                    if toolbarMode == .compact || toolbarMode == .queueSwitcher {
+                        withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+                            toolbarMode = .expanded
+                        }
+                    }
+                }
+            )
             .onAppear {
                 guard !didRestoreReaderScroll else { return }
-                let savedProgress = article.readProgress
-                if !article.isRead && savedProgress > 0.10 && paragraphs.count > 2 {
+                let savedProgress = currentArticle.readProgress
+                if !currentArticle.isRead && savedProgress > 0.10 && paragraphs.count > 2 {
                     let targetIndex = min(
                         paragraphs.count - 1,
                         max(0, Int((savedProgress * Double(paragraphs.count)).rounded(.down)) - 1)
@@ -323,7 +596,7 @@ struct ArticleReaderView: View {
         if isDinkus {
             Text(trimmed)
                 .font(.subheadline)
-                .foregroundStyle(Color(hex: article.keyColorHex))
+                .foregroundStyle(Color(hex: currentArticle.keyColorHex))
                 .frame(maxWidth: .infinity, alignment: .center)
                 .padding(.vertical, 6)
         } else if isByline {
@@ -338,7 +611,7 @@ struct ArticleReaderView: View {
                 Text(trimmed)
                     .font(.system(size: max(13, fontSize - 4), weight: .semibold, design: .serif))
                     .tracking(1.2)
-                    .foregroundStyle(Color(hex: article.keyColorHex))
+                    .foregroundStyle(Color(hex: currentArticle.keyColorHex))
             }
             .padding(.top, 4)
         } else if let (dept, body) = deptSplit {
@@ -347,7 +620,7 @@ struct ArticleReaderView: View {
                 Text(dept)
                     .font(.caption.weight(.bold))
                     .tracking(1.3)
-                    .foregroundStyle(Color(hex: article.keyColorHex))
+                    .foregroundStyle(Color(hex: currentArticle.keyColorHex))
                 Text(body)
                     .font(AppTheme.serifBody(fontSize))
                     .lineSpacing(7)
@@ -365,45 +638,19 @@ struct ArticleReaderView: View {
     // MARK: - Authenticated Web Reader
 
     private var webReaderBody: some View {
-        VStack(spacing: 0) {
-            if !article.isAvailableOffline {
-                HStack(spacing: 10) {
-                    Image(systemName: "lock.open.display")
-                        .foregroundStyle(Color(hex: article.keyColorHex))
-                    Text("Highlight text to save a quote, or capture this page for offline reading.")
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.secondaryInk)
-                    Spacer()
-                    Button("Save Offline") {
-                        captureFromLiveWebViewOrQueue()
-                    }
-                    .font(.caption.weight(.semibold))
-                    .buttonStyle(.borderedProminent)
-                    .tint(Color(hex: article.keyColorHex))
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(AppTheme.cardSurface)
-                Divider()
-            }
-
-            if let url = URL(string: article.url) {
+        Group {
+            if let url = URL(string: currentArticle.url) {
                 AuthenticatedWebView(
                     url: url,
                     enableSelectionBridge: true,
-                    initialScrollProgress: article.isRead ? 0 : article.readProgress,
+                    initialScrollProgress: currentArticle.isRead ? 0 : currentArticle.readProgress,
                     onSelectionChanged: { selected in
                         withAnimation(.easeInOut(duration: 0.2)) {
                             selectedWebQuote = selected.count >= 4 ? selected : ""
                         }
                     },
                     onScrollProgressChanged: { ratio in
-                        if ratio > article.readProgress {
-                            article.readProgress = ratio
-                            if ratio >= 0.96 {
-                                article.isRead = true
-                            }
-                        }
+                        handleScrollRatioChange(ratio)
                     },
                     onWebViewReady: { wv in
                         liveWebView = wv
@@ -413,84 +660,83 @@ struct ArticleReaderView: View {
         }
     }
 
-    // MARK: - Article Quotes Sheet
+    // MARK: - Actions & Scroll Collapsing
 
-    private var articleQuotesSheet: some View {
-        NavigationStack {
-            Group {
-                if article.quotes.isEmpty {
-                    ContentUnavailableView(
-                        "No Saved Quotes Yet",
-                        systemImage: "quote.opening",
-                        description: Text("Select text in Web view or tap any paragraph in Reader mode to collect passages.")
-                    )
-                } else {
-                    List {
-                        ForEach(article.quotes.sorted(by: { $0.createdAt > $1.createdAt })) { quote in
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text("“\(quote.text)”")
-                                    .font(AppTheme.serifBody(16))
-                                if !quote.note.isEmpty {
-                                    Text(quote.note)
-                                        .font(.caption)
-                                        .foregroundStyle(AppTheme.secondaryInk)
-                                }
-                                HStack {
-                                    Text(DateFormatters.shortDate.string(from: quote.createdAt))
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                    Spacer()
-                                    ShareLink(item: quote.shareableText) {
-                                        Label("Send", systemImage: "paperplane")
-                                            .font(.caption)
-                                    }
-                                }
-                            }
-                            .padding(.vertical, 4)
-                        }
-                    }
-                }
-            }
-            .navigationTitle("Quotes (\(article.quotes.count))")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { showingSavedQuotesSheet = false }
-                }
-            }
+    private func prepareCurrentArticle() {
+        currentArticle.lastOpenedAt = Date()
+        useWebView = !currentArticle.isAvailableOffline
+        if currentArticle.readProgress < 0.05 && !currentArticle.isRead {
+            currentArticle.readProgress = 0.08
         }
-        .presentationDetents([.medium, .large])
+        if let cached = currentArticle.cachedPlainText, cached.contains("&") {
+            let decoded = FeedService.decodeHTMLEntities(cached)
+            if decoded != cached { currentArticle.cachedPlainText = decoded }
+        }
+        if currentArticle.title.contains("&") {
+            currentArticle.title = FeedService.decodeHTMLEntities(currentArticle.title)
+        }
+        if currentArticle.excerpt.contains("&") {
+            currentArticle.excerpt = FeedService.decodeHTMLEntities(currentArticle.excerpt)
+        }
+        try? modelContext.save()
     }
 
-    // MARK: - Actions
+    private func handleScrollRatioChange(_ ratio: Double) {
+        if ratio > currentArticle.readProgress {
+            currentArticle.readProgress = min(0.98, ratio)
+            if ratio >= 0.96 {
+                currentArticle.isRead = true
+            }
+        }
+        let delta = ratio - lastScrollRatio
+        if delta > 0.05 && ratio > 0.12 && toolbarMode == .expanded {
+            withAnimation(.spring(response: 0.36, dampingFraction: 0.84)) {
+                toolbarMode = .compact
+            }
+        } else if delta < -0.05 && toolbarMode == .compact {
+            withAnimation(.spring(response: 0.36, dampingFraction: 0.84)) {
+                toolbarMode = .expanded
+            }
+        }
+        lastScrollRatio = ratio
+    }
+
+    private func toggleReaderWebMode() {
+        if !currentArticle.isAvailableOffline && useWebView {
+            captureFromLiveWebViewOrQueue()
+        } else {
+            withAnimation(.easeInOut(duration: 0.22)) {
+                useWebView.toggle()
+            }
+        }
+    }
 
     private func saveQuote(text: String, note: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
-        let kind: QuoteSourceKind = (article.issue?.publication?.category == .substack) ? .substack : .article
-        let effectiveCover = article.coverImageURL ?? article.issue?.coverImageURL
+        let kind: QuoteSourceKind = (currentArticle.issue?.publication?.category == .substack) ? .substack : .article
+        let effectiveCover = currentArticle.coverImageURL ?? currentArticle.issue?.coverImageURL
         let quote = Quote(
             text: trimmed,
             note: note,
-            sourceTitle: article.title,
-            sourceAuthor: article.author,
-            publicationName: article.publicationName,
-            sourceURL: article.url,
+            sourceTitle: currentArticle.title,
+            sourceAuthor: currentArticle.author,
+            publicationName: currentArticle.publicationName,
+            sourceURL: currentArticle.url,
             coverImageURL: effectiveCover,
-            keyColorHex: article.keyColorHex,
-            secondaryColorHex: article.secondaryColorHex,
+            keyColorHex: currentArticle.keyColorHex,
+            secondaryColorHex: currentArticle.secondaryColorHex,
             sourceKind: kind,
-            article: article
+            article: currentArticle
         )
         modelContext.insert(quote)
-        article.quotes.append(quote)
-        article.isSaved = true
-        if article.savedAt == nil { article.savedAt = Date() }
+        currentArticle.quotes.append(quote)
+        currentArticle.isSaved = true
+        if currentArticle.savedAt == nil { currentArticle.savedAt = Date() }
 
         DiaryManager.recordQuoteSaved(quote, in: modelContext)
         try? modelContext.save()
-        NotionSyncService.shared.autoSyncNewQuotesIfEnabled(in: modelContext)
 
         selectedWebQuote = ""
         activeQuoteDraft = nil
@@ -498,23 +744,23 @@ struct ArticleReaderView: View {
     }
 
     private func toggleSaved() {
-        article.isSaved.toggle()
-        if article.isSaved {
-            article.savedAt = Date()
-            DiaryManager.recordArticleSaved(article, in: modelContext)
+        currentArticle.isSaved.toggle()
+        if currentArticle.isSaved {
+            currentArticle.savedAt = Date()
+            DiaryManager.recordArticleSaved(currentArticle, in: modelContext)
             showToast("Saved to Library & Diary")
         }
         try? modelContext.save()
     }
 
     private func toggleFinished() {
-        article.isRead.toggle()
-        if article.isRead {
-            article.readProgress = 1.0
-            DiaryManager.recordArticleSaved(article, in: modelContext)
+        currentArticle.isRead.toggle()
+        if currentArticle.isRead {
+            currentArticle.readProgress = 1.0
+            DiaryManager.recordArticleSaved(currentArticle, in: modelContext)
             showToast("Marked as finished")
         } else {
-            article.readProgress = 0.08
+            currentArticle.readProgress = 0.08
             showToast("Marked unread")
         }
         try? modelContext.save()
@@ -528,27 +774,27 @@ struct ArticleReaderView: View {
                    let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                    let plainText = payload["plainText"] as? String,
                    plainText.count >= 180 {
-                    article.cachedPlainText = plainText
-                    article.cachedReaderHTML = payload["html"] as? String
-                    article.offlineState = .downloaded
-                    article.downloadedAt = Date()
-                    if let img = payload["imageURL"] as? String, !img.isEmpty, article.coverImageURL == nil {
-                        article.coverImageURL = img
+                    currentArticle.cachedPlainText = plainText
+                    currentArticle.cachedReaderHTML = payload["html"] as? String
+                    currentArticle.offlineState = .downloaded
+                    currentArticle.downloadedAt = Date()
+                    if let img = payload["imageURL"] as? String, !img.isEmpty, currentArticle.coverImageURL == nil {
+                        currentArticle.coverImageURL = img
                     }
-                    if let auth = payload["author"] as? String, !auth.isEmpty, article.author.isEmpty {
-                        article.author = auth
+                    if let auth = payload["author"] as? String, !auth.isEmpty, currentArticle.author.isEmpty {
+                        currentArticle.author = auth
                     }
-                    article.estimatedMinutes = max(2, plainText.split(whereSeparator: \.isWhitespace).count / 220)
+                    currentArticle.estimatedMinutes = max(2, plainText.split(whereSeparator: \.isWhitespace).count / 220)
                     try? modelContext.save()
                     useWebView = false
                     showToast("Captured offline reader copy")
                     return
                 }
-                OfflineDownloader.shared.enqueue(articles: [article], in: modelContext)
+                OfflineDownloader.shared.enqueue(articles: [currentArticle], in: modelContext)
                 showToast("Queued for offline download")
             }
         } else {
-            OfflineDownloader.shared.enqueue(articles: [article], in: modelContext)
+            OfflineDownloader.shared.enqueue(articles: [currentArticle], in: modelContext)
             showToast("Queued for offline download")
         }
     }
@@ -563,6 +809,130 @@ struct ArticleReaderView: View {
         }
     }
 }
+
+// MARK: - Per-Article Tinted Quotes View (matching 05_quotes_3up.png middle)
+
+private struct PerArticleQuotesView: View {
+    @Environment(\.dismiss) private var dismiss
+    let article: Article
+    let onAddQuote: () -> Void
+
+    private var sortedQuotes: [Quote] {
+        article.quotes.sorted { $0.createdAt > $1.createdAt }
+    }
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            Color.emergenceBackdrop(
+                primaryHex: article.keyColorHex,
+                secondaryHex: article.secondaryColorHex,
+                strong: false
+            )
+            .ignoresSafeArea()
+
+            ScrollView(showsIndicators: false) {
+                if sortedQuotes.isEmpty {
+                    VStack(spacing: 12) {
+                        Image(systemName: "quote.opening")
+                            .font(.system(size: 36))
+                            .foregroundStyle(AppTheme.primaryInk.opacity(0.35))
+                        Text("No quotes saved from this piece yet")
+                            .font(AppTheme.uiTitle(18, weight: .semibold))
+                        Text("Select text in Web view or tap any paragraph in Reader mode.")
+                            .font(.subheadline)
+                            .foregroundStyle(AppTheme.secondaryInk)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 36)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 160)
+                } else {
+                    LazyVStack(spacing: 16) {
+                        ForEach(sortedQuotes) { quote in
+                            VStack(alignment: .leading, spacing: 12) {
+                                Text(quote.text)
+                                    .font(AppTheme.serifBody(18))
+                                    .lineSpacing(6)
+                                    .foregroundStyle(AppTheme.primaryInk)
+                                    .textSelection(.enabled)
+
+                                if !quote.note.isEmpty {
+                                    Text(quote.note)
+                                        .font(.subheadline)
+                                        .foregroundStyle(AppTheme.secondaryInk)
+                                        .padding(.leading, 10)
+                                        .overlay(alignment: .leading) {
+                                            Rectangle()
+                                                .fill(Color(hex: article.keyColorHex).opacity(0.5))
+                                                .frame(width: 2)
+                                        }
+                                }
+
+                                HStack {
+                                    Text("Saved, \(DateFormatters.relativeSavedLabel(for: quote.createdAt))")
+                                        .font(.caption)
+                                        .foregroundStyle(AppTheme.secondaryInk)
+                                    Spacer()
+                                    ShareLink(item: quote.shareableText) {
+                                        Image(systemName: "square.and.arrow.up")
+                                            .font(.caption)
+                                            .foregroundStyle(AppTheme.secondaryInk)
+                                    }
+                                }
+                            }
+                            .padding(20)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(AppTheme.cardSurface)
+                            .clipShape(RoundedRectangle(cornerRadius: 22))
+                            .shadow(color: .black.opacity(0.05), radius: 12, y: 4)
+                        }
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.top, 78)
+                    .padding(.bottom, 40)
+                }
+            }
+
+            // Compact top bar: [<] [Cover  Author / Title] [✎]
+            HStack(spacing: 10) {
+                GlassCircleButton(systemName: "chevron.left", size: 40, iconSize: 16) {
+                    dismiss()
+                }
+
+                HStack(spacing: 10) {
+                    MontaigneCoverImage(urlString: article.coverImageURL ?? article.issue?.coverImageURL) {
+                        Color.luminousWash(hex: article.keyColorHex, intensity: 0.45)
+                    }
+                    .frame(width: 36, height: 36)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+
+                    VStack(alignment: .leading, spacing: 1) {
+                        if !article.author.isEmpty {
+                            Text(article.author)
+                                .font(.system(size: 12))
+                                .foregroundStyle(AppTheme.secondaryInk)
+                                .lineLimit(1)
+                        }
+                        Text(article.title)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(AppTheme.primaryInk)
+                            .lineLimit(1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                GlassCircleButton(systemName: "pencil", size: 40, iconSize: 15) {
+                    onAddQuote()
+                }
+                .accessibilityLabel("Add Quote")
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 10)
+        }
+    }
+}
+
+// MARK: - Quote Composer Sheet
 
 private struct QuoteComposerSheet: View {
     @Environment(\.dismiss) private var dismiss

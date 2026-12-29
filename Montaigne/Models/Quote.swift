@@ -2,9 +2,8 @@ import Foundation
 import SwiftData
 
 enum QuoteSourceKind: String, Codable, CaseIterable {
-    case article = "Article"
+    case article = "Magazine"
     case substack = "Substack"
-    case kindle = "Kindle"
 }
 
 @Model

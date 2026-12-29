@@ -503,7 +503,6 @@ struct SFPLLibrarySheet: View {
         modelContext.insert(quote)
         DiaryManager.recordQuoteSaved(quote, in: modelContext)
         try? modelContext.save()
-        NotionSyncService.shared.autoSyncNewQuotesIfEnabled(in: modelContext)
 
         selectedQuote = ""
         showToast("Saved quote to your Reading Diary")

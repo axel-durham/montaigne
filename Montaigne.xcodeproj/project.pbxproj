@@ -15,7 +15,6 @@
 		2CC7C73D3B25A1759A4D3928 /* AddSourceSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A89D8F4E95A3FA6AFB1735C /* AddSourceSheet.swift */; };
 		3BE63AA52D2CA345D4C6516D /* QuotesBrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 093F83892622FE105E8A3CF3 /* QuotesBrowserView.swift */; };
 		49AABD569ACD3A6BB2207364 /* DiaryManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 211027B100CAD341683B4F88 /* DiaryManager.swift */; };
-		4FEBA8F53A98171E9BF49695 /* KindleSyncService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 293E75F6DBC82E5786CEB0A2 /* KindleSyncService.swift */; };
 		52F2297CA9621DE3724D18EE /* Article.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6992350A7E32EB3BCBBF00AC /* Article.swift */; };
 		605245F3FE38BFB04D3CE9C5 /* ColorExtractor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 41F14EFE915A403B4EEC6CFC /* ColorExtractor.swift */; };
 		6603E1E8E03654A3507A9BC6 /* IssuePlaylistView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B95A493C59F7AE9444ED000C /* IssuePlaylistView.swift */; };
@@ -23,11 +22,10 @@
 		66F9DBA00B161A6975E46F35 /* Publication.swift in Sources */ = {isa = PBXBuildFile; fileRef = 098FA15C20A4F7A93FB6C374 /* Publication.swift */; };
 		6C1ABE77EBDBB7B6F6FB7EDB /* ReadingDiaryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 60EC1C4B584C0556F38A493B /* ReadingDiaryView.swift */; };
 		754E6FA6EEBBEAB30BD46DED /* Quote.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDA7E5DFFB1A275B397E457C /* Quote.swift */; };
-		8262EEDF52FC24898C0B0ABA /* BookReadingActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC968D125C2C4DD4B70612A7 /* BookReadingActivity.swift */; };
 		8AE9E6455C2A4A5147FA5FC0 /* FeedService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 360BB9C910B3DAF2AEF11A2E /* FeedService.swift */; };
 		8FF0A083E3EC9778463A224C /* ArticleReaderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F50ED749DB105B2C9F06860 /* ArticleReaderView.swift */; };
-		B11B18D95811E4F0F5D11ECF /* KindleSyncSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = F37F6172DA56704A8B6280E4 /* KindleSyncSheet.swift */; };
 		C1351549FC0585E3BDBFCE9F /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CFAF22D89B6A274596AD24D /* LibraryView.swift */; };
+		A1B2C3D4E5F60718293A4B51 /* ListsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B50 /* ListsView.swift */; };
 		C3D4E5F60718293A4B5C6D71 /* SFPLLibrarySheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3D4E5F60718293A4B5C6D70 /* SFPLLibrarySheet.swift */; };
 		C4387ED2696F48C82CCA104F /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = E1CBDF22F28CF194B707638E /* Assets.xcassets */; };
 		D0215DEE257BC74C99A44DC3 /* AuthenticatedWebView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62964F2A1FB39C8E5698DD69 /* AuthenticatedWebView.swift */; };
@@ -37,8 +35,6 @@
 		EBCB78ADE7E0120CD72E6E49 /* OfflineDownloader.swift in Sources */ = {isa = PBXBuildFile; fileRef = F5FE14807A56A39436AA3D6B /* OfflineDownloader.swift */; };
 		A1B2C3D4E5F60718293A4B5D /* SubstackSyncService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B5C /* SubstackSyncService.swift */; };
 		D4E5F60718293A4B5C6D7E81 /* FlipsterImportService.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4E5F60718293A4B5C6D7E80 /* FlipsterImportService.swift */; };
-		E5F60718293A4B5C6D7E8F91 /* NotionSyncService.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5F60718293A4B5C6D7E8F90 /* NotionSyncService.swift */; };
-		F60718293A4B5C6D7E8F90A1 /* NotionSyncSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = F60718293A4B5C6D7E8F90A0 /* NotionSyncSheet.swift */; };
 		EF1919D5D44201D8E954AAF6 /* AccountConnectionsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 231A961F63B97417C84C1CEE /* AccountConnectionsView.swift */; };
 /* End PBXBuildFile section */
 
@@ -48,10 +44,10 @@
 		098FA15C20A4F7A93FB6C374 /* Publication.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Publication.swift; sourceTree = "<group>"; };
 		211027B100CAD341683B4F88 /* DiaryManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiaryManager.swift; sourceTree = "<group>"; };
 		231A961F63B97417C84C1CEE /* AccountConnectionsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountConnectionsView.swift; sourceTree = "<group>"; };
-		293E75F6DBC82E5786CEB0A2 /* KindleSyncService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KindleSyncService.swift; sourceTree = "<group>"; };
 		360BB9C910B3DAF2AEF11A2E /* FeedService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedService.swift; sourceTree = "<group>"; };
 		38CEB4A456BACFAC98DAD23B /* ExploreView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExploreView.swift; sourceTree = "<group>"; };
 		3CFAF22D89B6A274596AD24D /* LibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryView.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F60718293A4B50 /* ListsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListsView.swift; sourceTree = "<group>"; };
 		C3D4E5F60718293A4B5C6D70 /* SFPLLibrarySheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SFPLLibrarySheet.swift; sourceTree = "<group>"; };
 		401657A2B41B10A022FA0D55 /* RootTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootTabView.swift; sourceTree = "<group>"; };
 		41F14EFE915A403B4EEC6CFC /* ColorExtractor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ColorExtractor.swift; sourceTree = "<group>"; };
@@ -68,16 +64,12 @@
 		9F50ED749DB105B2C9F06860 /* ArticleReaderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArticleReaderView.swift; sourceTree = "<group>"; };
 		B95A493C59F7AE9444ED000C /* IssuePlaylistView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IssuePlaylistView.swift; sourceTree = "<group>"; };
 		B2C3D4E5F60718293A4B5C6E /* SubstackSyncSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubstackSyncSheet.swift; sourceTree = "<group>"; };
-		DC968D125C2C4DD4B70612A7 /* BookReadingActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookReadingActivity.swift; sourceTree = "<group>"; };
 		DDA7E5DFFB1A275B397E457C /* Quote.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Quote.swift; sourceTree = "<group>"; };
 		E1CBDF22F28CF194B707638E /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		EB4EA1CD3934D37B82CA539A /* DiaryDayDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiaryDayDetailView.swift; sourceTree = "<group>"; };
-		F37F6172DA56704A8B6280E4 /* KindleSyncSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KindleSyncSheet.swift; sourceTree = "<group>"; };
 		F5FE14807A56A39436AA3D6B /* OfflineDownloader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OfflineDownloader.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F60718293A4B5C /* SubstackSyncService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubstackSyncService.swift; sourceTree = "<group>"; };
 		D4E5F60718293A4B5C6D7E80 /* FlipsterImportService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlipsterImportService.swift; sourceTree = "<group>"; };
-		E5F60718293A4B5C6D7E8F90 /* NotionSyncService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotionSyncService.swift; sourceTree = "<group>"; };
-		F60718293A4B5C6D7E8F90A0 /* NotionSyncSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotionSyncSheet.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -98,11 +90,9 @@
 				66E1C7A1C8FB2E75FD1DF554 /* DefaultPublications.swift */,
 				211027B100CAD341683B4F88 /* DiaryManager.swift */,
 				360BB9C910B3DAF2AEF11A2E /* FeedService.swift */,
-				293E75F6DBC82E5786CEB0A2 /* KindleSyncService.swift */,
 				F5FE14807A56A39436AA3D6B /* OfflineDownloader.swift */,
 				A1B2C3D4E5F60718293A4B5C /* SubstackSyncService.swift */,
 				D4E5F60718293A4B5C6D7E80 /* FlipsterImportService.swift */,
-				E5F60718293A4B5C6D7E8F90 /* NotionSyncService.swift */,
 			);
 			path = Services;
 			sourceTree = "<group>";
@@ -130,7 +120,6 @@
 			isa = PBXGroup;
 			children = (
 				6992350A7E32EB3BCBBF00AC /* Article.swift */,
-				DC968D125C2C4DD4B70612A7 /* BookReadingActivity.swift */,
 				63503D944317C9B61872DC12 /* DiaryEntry.swift */,
 				7BD3EC4AA693FF2F797A4098 /* IssuePlaylist.swift */,
 				098FA15C20A4F7A93FB6C374 /* Publication.swift */,
@@ -161,8 +150,6 @@
 		960E5FBCEEFAD65C15D9727E /* Quotes */ = {
 			isa = PBXGroup;
 			children = (
-				F37F6172DA56704A8B6280E4 /* KindleSyncSheet.swift */,
-				F60718293A4B5C6D7E8F90A0 /* NotionSyncSheet.swift */,
 				093F83892622FE105E8A3CF3 /* QuotesBrowserView.swift */,
 			);
 			path = Quotes;
@@ -185,6 +172,7 @@
 			children = (
 				231A961F63B97417C84C1CEE /* AccountConnectionsView.swift */,
 				3CFAF22D89B6A274596AD24D /* LibraryView.swift */,
+				A1B2C3D4E5F60718293A4B50 /* ListsView.swift */,
 				C3D4E5F60718293A4B5C6D70 /* SFPLLibrarySheet.swift */,
 			);
 			path = Library;
@@ -296,7 +284,6 @@
 				0697273837F288B7AB39E0C6 /* MontaigneApp.swift in Sources */,
 				EA03BF4DEDDF56835E2E94C8 /* RootTabView.swift in Sources */,
 				52F2297CA9621DE3724D18EE /* Article.swift in Sources */,
-				8262EEDF52FC24898C0B0ABA /* BookReadingActivity.swift in Sources */,
 				1A2E40A574768C1B525795CC /* DiaryEntry.swift in Sources */,
 				06BE44784FAAEC87E60409F2 /* IssuePlaylist.swift in Sources */,
 				66F9DBA00B161A6975E46F35 /* Publication.swift in Sources */,
@@ -305,11 +292,9 @@
 				28AEA850B835733E26DA5A84 /* DefaultPublications.swift in Sources */,
 				49AABD569ACD3A6BB2207364 /* DiaryManager.swift in Sources */,
 				8AE9E6455C2A4A5147FA5FC0 /* FeedService.swift in Sources */,
-				4FEBA8F53A98171E9BF49695 /* KindleSyncService.swift in Sources */,
 				EBCB78ADE7E0120CD72E6E49 /* OfflineDownloader.swift in Sources */,
 				A1B2C3D4E5F60718293A4B5D /* SubstackSyncService.swift in Sources */,
 				D4E5F60718293A4B5C6D7E81 /* FlipsterImportService.swift in Sources */,
-				E5F60718293A4B5C6D7E8F91 /* NotionSyncService.swift in Sources */,
 				E1BAF4677074CD34E3EF20C0 /* DiaryDayDetailView.swift in Sources */,
 				6C1ABE77EBDBB7B6F6FB7EDB /* ReadingDiaryView.swift in Sources */,
 				2CC7C73D3B25A1759A4D3928 /* AddSourceSheet.swift in Sources */,
@@ -318,9 +303,8 @@
 				B2C3D4E5F60718293A4B5C6F /* SubstackSyncSheet.swift in Sources */,
 				EF1919D5D44201D8E954AAF6 /* AccountConnectionsView.swift in Sources */,
 				C1351549FC0585E3BDBFCE9F /* LibraryView.swift in Sources */,
+				A1B2C3D4E5F60718293A4B51 /* ListsView.swift in Sources */,
 				C3D4E5F60718293A4B5C6D71 /* SFPLLibrarySheet.swift in Sources */,
-				B11B18D95811E4F0F5D11ECF /* KindleSyncSheet.swift in Sources */,
-				F60718293A4B5C6D7E8F90A1 /* NotionSyncSheet.swift in Sources */,
 				3BE63AA52D2CA345D4C6516D /* QuotesBrowserView.swift in Sources */,
 				8FF0A083E3EC9778463A224C /* ArticleReaderView.swift in Sources */,
 				D0215DEE257BC74C99A44DC3 /* AuthenticatedWebView.swift in Sources */,

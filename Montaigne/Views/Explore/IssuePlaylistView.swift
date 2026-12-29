@@ -1,9 +1,11 @@
 import SwiftData
 import SwiftUI
 
-/// Spotify-style Magazine Issue Playlist view:
-/// Track completion across every piece in an issue, save to library, and download / pause / re-download /
-/// delete offline copies using your authenticated Substack, Atlantic, NYT, or magazine sessions.
+/// Celine's Apple-Music-inspired Magazine Issue Playlist view:
+/// - Full-bleed luminous k-means color wash derived from the issue's cover palette
+/// - Floating glass `<` and merged `(↓ | ✓ | •••)` controls at top
+/// - Centered fanned 3-cover artwork stack with circular publication emblem
+/// - Borderless article rows directly on the tinted canvas with checkmarked read thumbnails & quote counts
 struct IssuePlaylistView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
@@ -13,91 +15,205 @@ struct IssuePlaylistView: View {
 
     @State private var showingSignInSheet = false
     @State private var showingSFPLSheet = false
+    @State private var washHex: String = "#C97D82"
 
     private var isSFPLIssue: Bool {
         issue.issueKey.hasPrefix("sfpl-pdf-")
     }
 
+    private var issueDateDisplay: String {
+        let stripped = issue.title
+            .replacingOccurrences(of: issue.publication?.name ?? "", with: "")
+            .replacingOccurrences(of: "·", with: "")
+            .replacingOccurrences(of: "(SFPL)", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !stripped.isEmpty && stripped.count <= 26 {
+            return stripped
+        }
+        return DateFormatters.monthDay.string(from: issue.publishedAt)
+    }
+
     var body: some View {
-        List {
-            Section {
-                headerCard
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
+        ZStack(alignment: .top) {
+            Color.emergenceBackdrop(primaryHex: washHex, secondaryHex: issue.accentHex)
+                .ignoresSafeArea()
+
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 0) {
+                    // Centered fanned 3-cover hero
+                    HStack {
+                        Spacer()
+                        FannedIssueCoverStack(issue: issue, size: 118)
+                        Spacer()
+                    }
+                    .padding(.top, 64)
+                    .padding(.bottom, 22)
+
+                    // Editorial publication title + date + link count
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(issue.publication?.name ?? issue.title)
+                            .font(AppTheme.uiTitle(32, weight: .bold))
+                            .foregroundStyle(AppTheme.primaryInk)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        Text(issueDateDisplay)
+                            .font(AppTheme.uiTitle(26, weight: .semibold))
+                            .foregroundStyle(AppTheme.secondaryInk)
+
+                        HStack(spacing: 8) {
+                            Text("\(issue.articles.count) links")
+                            if issue.offlineCount > 0 {
+                                Text("· \(issue.offlineCount) offline")
+                            }
+                        }
+                        .font(.system(size: 14))
+                        .foregroundStyle(AppTheme.secondaryInk)
+                        .padding(.top, 4)
+                    }
+                    .padding(.horizontal, 22)
+                    .padding(.bottom, 18)
+
+                    statusBannerIfNeeded
+
+                    // Borderless article rows on the tinted canvas
+                    LazyVStack(alignment: .leading, spacing: 18) {
+                        ForEach(issue.sortedArticles) { article in
+                            NavigationLink {
+                                ArticleReaderView(
+                                    article: article,
+                                    queue: issue.sortedArticles,
+                                    queueName: issue.publication?.name ?? issue.title
+                                )
+                            } label: {
+                                playlistArticleRow(article)
+                            }
+                            .buttonStyle(.plain)
+                            .contextMenu {
+                                Button {
+                                    toggleRead(article)
+                                } label: {
+                                    Label(
+                                        article.isRead ? "Mark Unread" : "Mark Read",
+                                        systemImage: article.isRead ? "circle" : "checkmark.circle.fill"
+                                    )
+                                }
+
+                                Button {
+                                    article.isSaved.toggle()
+                                    if article.isSaved {
+                                        article.savedAt = Date()
+                                        DiaryManager.recordArticleSaved(article, in: modelContext)
+                                    }
+                                    try? modelContext.save()
+                                } label: {
+                                    Label(
+                                        article.isSaved ? "Remove from Library" : "Save to Library",
+                                        systemImage: article.isSaved ? "bookmark.slash" : "bookmark"
+                                    )
+                                }
+
+                                if article.isAvailableOffline {
+                                    Button(role: .destructive) {
+                                        downloader.deleteOfflineCache(for: article, in: modelContext)
+                                    } label: {
+                                        Label("Remove Offline Copy", systemImage: "trash")
+                                    }
+                                } else {
+                                    Button {
+                                        downloader.enqueue(articles: [article], in: modelContext)
+                                    } label: {
+                                        Label("Download Offline", systemImage: "arrow.down.circle")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 22)
+                    .padding(.top, 8)
+                    .padding(.bottom, 110)
+                }
             }
 
-            Section {
-                ForEach(issue.sortedArticles) { article in
-                    NavigationLink {
-                        ArticleReaderView(article: article)
-                    } label: {
-                        articleRow(article)
-                    }
-                    .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                        Button {
-                            toggleRead(article)
-                        } label: {
-                            Label(article.isRead ? "Unread" : "Read", systemImage: article.isRead ? "circle" : "checkmark.circle.fill")
-                        }
-                        .tint(AppTheme.accentSage)
-                    }
-                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                        if article.isAvailableOffline {
-                            Button(role: .destructive) {
-                                downloader.deleteOfflineCache(for: article, in: modelContext)
-                            } label: {
-                                Label("Remove Offline", systemImage: "trash")
-                            }
-                        } else {
-                            Button {
-                                downloader.enqueue(articles: [article], in: modelContext)
-                            } label: {
-                                Label("Download", systemImage: "arrow.down.circle")
-                            }
-                            .tint(Color(hex: issue.accentHex))
-                        }
+            // Floating top glass bar
+            topFloatingControls
+        }
+        .toolbar(.hidden, for: .navigationBar)
+        .onAppear {
+            washHex = issue.sortedArticles.first?.keyColorHex ?? issue.accentHex
+        }
+        .task(id: issue.coverImageURL) {
+            if let cover = issue.coverImageURL ?? issue.sortedArticles.first?.coverImageURL {
+                let palette = await ColorExtractor.shared.palette(forImageURL: cover, fallbackHex: issue.accentHex)
+                await MainActor.run {
+                    withAnimation(.easeInOut(duration: 0.45)) {
+                        washHex = palette.primaryHex
                     }
                 }
-            } header: {
-                Text("ARTICLES IN THIS ISSUE")
             }
         }
-        .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
-        .background(AppTheme.paperBackground)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
+        .sheet(isPresented: $showingSignInSheet) {
+            if let loginStr = issue.publication?.loginURL, let url = URL(string: loginStr) {
+                PublicationSignInSheet(
+                    title: issue.publication?.name ?? "Sign In",
+                    url: url
+                )
+            }
+        }
+        .sheet(isPresented: $showingSFPLSheet) {
+            SFPLLibrarySheet(initialMode: .autoSync)
+        }
+    }
+
+    // MARK: - Floating Glass Top Bar
+
+    private var topFloatingControls: some View {
+        HStack {
+            GlassCircleButton(systemName: "chevron.left", size: 42, iconSize: 16) {
+                dismiss()
+            }
+
+            Spacer()
+
+            // Merged glass pill: Download (↓) + Saved/Subscribe (✓) + Options (•••)
+            HStack(spacing: 14) {
                 Button {
-                    issue.isSavedToLibrary.toggle()
-                    try? modelContext.save()
+                    handleDownloadTap()
                 } label: {
-                    Image(systemName: issue.isSavedToLibrary ? "bookmark.fill" : "bookmark")
+                    Image(systemName: downloadSymbolName)
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(AppTheme.primaryInk)
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Download Issue Offline")
+
+                Button {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
+                        issue.isSavedToLibrary.toggle()
+                        try? modelContext.save()
+                    }
+                } label: {
+                    Image(systemName: issue.isSavedToLibrary ? "checkmark" : "plus")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(AppTheme.primaryInk)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(issue.isSavedToLibrary ? "Saved to Lists" : "Save Issue to Lists")
 
                 Menu {
                     if isSFPLIssue {
                         Button {
                             pullViaSFPL(forceRedownload: false)
                         } label: {
-                            Label("Pull Latest Issue via SFPL", systemImage: "arrow.down.circle")
+                            Label("Check Latest via SFPL", systemImage: "arrow.down.circle")
                         }
                         .disabled(flipsterImporter.isImporting)
 
                         Button {
                             pullViaSFPL(forceRedownload: true)
                         } label: {
-                            Label("Re-pull This Issue via SFPL", systemImage: "arrow.clockwise.circle")
+                            Label("Re-pull Issue via SFPL", systemImage: "arrow.clockwise.circle")
                         }
                         .disabled(flipsterImporter.isImporting)
-
-                        if flipsterImporter.isImporting {
-                            Button(role: .destructive) {
-                                flipsterImporter.cancelPull()
-                            } label: {
-                                Label("Cancel SFPL Pull", systemImage: "xmark.circle")
-                            }
-                        }
                     } else {
                         Button {
                             downloader.enqueue(issue: issue, forceRedownload: false, in: modelContext)
@@ -111,22 +227,7 @@ struct IssuePlaylistView: View {
                             Label("Re-download Full Issue", systemImage: "arrow.clockwise.circle")
                         }
 
-                        if downloader.isDownloading {
-                            Button {
-                                downloader.pause()
-                            } label: {
-                                Label("Pause Downloads", systemImage: "pause.circle")
-                            }
-                        } else if downloader.isPaused {
-                            Button {
-                                downloader.resume()
-                            } label: {
-                                Label("Resume Downloads", systemImage: "play.circle")
-                            }
-                        }
-
                         if issue.offlineCount > 0 {
-                            Divider()
                             Button(role: .destructive) {
                                 downloader.deleteOfflineCache(for: issue, in: modelContext)
                             } label: {
@@ -153,200 +254,171 @@ struct IssuePlaylistView: View {
                         Label("Remove Issue", systemImage: "trash")
                     }
                 } label: {
-                    Image(systemName: "ellipsis.circle")
-                }
-            }
-        }
-        .sheet(isPresented: $showingSignInSheet) {
-            if let loginStr = issue.publication?.loginURL, let url = URL(string: loginStr) {
-                PublicationSignInSheet(
-                    title: issue.publication?.name ?? "Sign In",
-                    url: url
-                )
-            }
-        }
-        .sheet(isPresented: $showingSFPLSheet) {
-            SFPLLibrarySheet(initialMode: .autoSync)
-        }
-    }
-
-    private var headerCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .top, spacing: 14) {
-                if let coverStr = issue.coverImageURL, !coverStr.isEmpty {
-                    MontaigneCoverImage(urlString: coverStr) {
-                        Color(hex: issue.accentHex).opacity(0.3)
-                    }
-                    .frame(width: 88, height: 112)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                }
-
-                VStack(alignment: .leading, spacing: 6) {
-                    Text((issue.publication?.name ?? "Issue").uppercased())
-                        .font(.caption.weight(.bold))
-                        .tracking(1.0)
-                        .foregroundStyle(Color(hex: issue.accentHex))
-
-                    Text(issue.title)
-                        .font(AppTheme.serifTitle(22, weight: .bold))
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(AppTheme.primaryInk)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    Text("\(issue.readCount) of \(issue.articles.count) read · \(issue.offlineCount) offline")
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.secondaryInk)
                 }
             }
-
-            ProgressView(value: issue.completionRatio)
-                .tint(Color(hex: issue.accentHex))
-
-            HStack(spacing: 10) {
-                if isSFPLIssue {
-                    Button {
-                        if flipsterImporter.isImporting {
-                            flipsterImporter.cancelPull()
-                        } else {
-                            pullViaSFPL(forceRedownload: false)
-                        }
-                    } label: {
-                        Label(
-                            flipsterImporter.isImporting ? "Cancel Pull" : "Check Latest",
-                            systemImage: flipsterImporter.isImporting ? "xmark.circle.fill" : "arrow.clockwise.circle.fill"
-                        )
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(flipsterImporter.isImporting ? .red : Color(hex: issue.accentHex))
-                } else {
-                    Button {
-                        if downloader.isDownloading {
-                            downloader.pause()
-                        } else if downloader.isPaused {
-                            downloader.resume()
-                        } else {
-                            downloader.enqueue(issue: issue, in: modelContext)
-                        }
-                    } label: {
-                        Label(
-                            downloader.isDownloading ? "Pause Download" : (downloader.isPaused ? "Resume" : "Download Issue"),
-                            systemImage: downloader.isDownloading ? "pause.fill" : "arrow.down.circle.fill"
-                        )
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Color(hex: issue.accentHex))
-                }
-
-                Button {
-                    issue.isSavedToLibrary.toggle()
-                    try? modelContext.save()
-                } label: {
-                    Label(
-                        issue.isSavedToLibrary ? "Saved" : "Save",
-                        systemImage: issue.isSavedToLibrary ? "bookmark.fill" : "bookmark"
-                    )
-                    .font(.subheadline.weight(.semibold))
-                    .padding(.vertical, 10)
-                    .padding(.horizontal, 14)
-                }
-                .buttonStyle(.bordered)
-                .tint(Color(hex: issue.accentHex))
-            }
-
-            if isSFPLIssue && (
-                (flipsterImporter.isImporting && (flipsterImporter.activeMagazineName == nil || flipsterImporter.activeMagazineName == issue.publication?.name))
-                || (!flipsterImporter.statusMessage.isEmpty && flipsterImporter.lastStatusMagazineName == issue.publication?.name)
-            ) {
-                HStack(spacing: 8) {
-                    if flipsterImporter.isImporting {
-                        ProgressView()
-                            .scaleEffect(0.8)
-                    }
-                    Text(flipsterImporter.statusMessage.isEmpty ? "Checking SFPL Flipster…" : flipsterImporter.statusMessage)
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.secondaryInk)
-                }
-            }
+            .padding(.horizontal, 16)
+            .frame(height: 42)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(Capsule().stroke(Color.white.opacity(0.65), lineWidth: 0.75))
+            .shadow(color: .black.opacity(0.08), radius: 8, y: 3)
         }
-        .padding(18)
-        .background(
-            LinearGradient(
-                colors: [Color(hex: issue.accentHex).opacity(0.14), AppTheme.cardSurface],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 18))
-        .padding(.vertical, 6)
+        .padding(.horizontal, 18)
+        .padding(.top, 8)
     }
 
-    private func articleRow(_ article: Article) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            Button {
-                toggleRead(article)
-            } label: {
-                Image(systemName: article.isRead ? "checkmark.circle.fill" : "circle")
-                    .font(.title3)
-                    .foregroundStyle(article.isRead ? AppTheme.accentSage : AppTheme.secondaryInk.opacity(0.6))
-            }
-            .buttonStyle(.plain)
-            .padding(.top, 2)
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text(article.title)
-                    .font(AppTheme.serifTitle(16, weight: .medium))
-                    .foregroundStyle(article.isRead ? AppTheme.secondaryInk : AppTheme.primaryInk)
-                    .strikethrough(article.isRead, color: AppTheme.secondaryInk.opacity(0.6))
-
-                HStack(spacing: 6) {
-                    if !article.author.isEmpty {
-                        Text(article.author)
-                        Text("·")
-                    }
-                    Text("\(article.estimatedMinutes) min")
-                    Spacer()
-                    offlineBadge(for: article)
-                }
-                .font(.caption)
-                .foregroundStyle(AppTheme.secondaryInk)
-
-                if let err = article.downloadErrorMessage, article.offlineState == .failed {
-                    Text(err)
-                        .font(.caption2)
-                        .foregroundStyle(.orange)
-                }
-            }
+    private var downloadSymbolName: String {
+        if isSFPLIssue {
+            return flipsterImporter.isImporting ? "xmark.circle" : "arrow.down.circle"
         }
-        .padding(.vertical, 4)
+        if downloader.isDownloading { return "pause.circle" }
+        if downloader.isPaused { return "play.circle" }
+        if issue.offlineCount > 0 && issue.offlineCount == issue.articles.count {
+            return "arrow.down.circle.fill"
+        }
+        return "arrow.down.circle"
+    }
+
+    private func handleDownloadTap() {
+        if isSFPLIssue {
+            if flipsterImporter.isImporting {
+                flipsterImporter.cancelPull()
+            } else {
+                pullViaSFPL(forceRedownload: false)
+            }
+        } else if downloader.isDownloading {
+            downloader.pause()
+        } else if downloader.isPaused {
+            downloader.resume()
+        } else {
+            downloader.enqueue(issue: issue, in: modelContext)
+        }
     }
 
     @ViewBuilder
-    private func offlineBadge(for article: Article) -> some View {
-        switch article.offlineState {
-        case .downloaded:
-            Image(systemName: "arrow.down.circle.fill")
-                .foregroundStyle(AppTheme.accentSage)
-        case .downloading:
-            ProgressView().scaleEffect(0.7)
-        case .queued:
-            Image(systemName: "clock")
+    private var statusBannerIfNeeded: some View {
+        if isSFPLIssue && (
+            (flipsterImporter.isImporting && (flipsterImporter.activeMagazineName == nil || flipsterImporter.activeMagazineName == issue.publication?.name))
+            || (!flipsterImporter.statusMessage.isEmpty && flipsterImporter.lastStatusMagazineName == issue.publication?.name)
+        ) {
+            HStack(spacing: 8) {
+                if flipsterImporter.isImporting { ProgressView().scaleEffect(0.8) }
+                Text(flipsterImporter.statusMessage.isEmpty ? "Checking SFPL Flipster…" : flipsterImporter.statusMessage)
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.secondaryInk)
+            }
+            .padding(.horizontal, 22)
+            .padding(.bottom, 12)
+        } else if downloader.isDownloading || downloader.isPaused {
+            HStack(spacing: 8) {
+                Image(systemName: downloader.isPaused ? "pause.circle" : "arrow.down.circle")
+                    .font(.caption)
+                Text(downloader.currentArticleTitle ?? "\(downloader.queueCount) pieces queued for offline")
+                    .font(.caption)
+                    .lineLimit(1)
+            }
+            .foregroundStyle(AppTheme.secondaryInk)
+            .padding(.horizontal, 22)
+            .padding(.bottom, 12)
+        }
+    }
+
+    // MARK: - Borderless Article Row (matching Celine's NYRB Issue Playlist)
+
+    private func playlistArticleRow(_ article: Article) -> some View {
+        HStack(alignment: .top, spacing: 14) {
+            // Square thumbnail with read checkmark overlay & book badge
+            ZStack(alignment: .bottomTrailing) {
+                ZStack {
+                    MontaigneCoverImage(urlString: article.coverImageURL ?? issue.coverImageURL) {
+                        LinearGradient(
+                            colors: [
+                                Color(hex: article.keyColorHex).opacity(0.75),
+                                Color(hex: article.keyColorHex).opacity(0.45)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    }
+                    .frame(width: 56, height: 56)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .opacity(article.isRead ? 0.62 : 1.0)
+
+                    if article.isRead {
+                        RoundedRectangle(cornerRadius: 10)
+                            .fill(Color(hex: washHex).opacity(0.32))
+                            .frame(width: 56, height: 56)
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .shadow(color: .black.opacity(0.22), radius: 3, y: 1)
+                    }
+                }
+
+                if article.isSaved || article.isRead {
+                    Image(systemName: "book.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(AppTheme.secondaryInk)
+                        .padding(4)
+                        .background(AppTheme.paperBackground.opacity(0.92), in: RoundedRectangle(cornerRadius: 5))
+                        .offset(x: 4, y: 4)
+                }
+            }
+            .onTapGesture {
+                toggleRead(article)
+            }
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(article.title)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(article.isRead ? AppTheme.secondaryInk : AppTheme.primaryInk)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+
+                HStack(spacing: 4) {
+                    if !article.author.isEmpty {
+                        Text(article.author)
+                    }
+                    if let pubDate = article.publishedAt {
+                        if !article.author.isEmpty { Text(",") }
+                        Text(DateFormatters.shortDate.string(from: pubDate))
+                    }
+                }
+                .font(.system(size: 14))
                 .foregroundStyle(AppTheme.secondaryInk)
-        case .paused:
-            Image(systemName: "pause.circle")
-                .foregroundStyle(.orange)
-        case .failed:
-            Image(systemName: "exclamationmark.triangle")
-                .foregroundStyle(.orange)
-        case .notDownloaded:
-            EmptyView()
+                .lineLimit(1)
+
+                FormattedSourceURLLine(urlString: article.url)
+
+                if !article.quotes.isEmpty {
+                    HStack(spacing: 5) {
+                        Image(systemName: "quote.opening")
+                            .font(.system(size: 10))
+                        Text("\(article.quotes.count) quote\(article.quotes.count == 1 ? "" : "s")")
+                            .font(.system(size: 13))
+                    }
+                    .foregroundStyle(AppTheme.primaryInk.opacity(0.72))
+                    .padding(.top, 4)
+                }
+            }
+
+            Spacer(minLength: 0)
+        }
+        .contentShape(Rectangle())
+    }
+
+    private func toggleRead(_ article: Article) {
+        withAnimation(.easeInOut(duration: 0.2)) {
+            article.isRead.toggle()
+            if article.isRead {
+                article.readProgress = 1.0
+                DiaryManager.recordArticleSaved(article, in: modelContext)
+            } else {
+                article.readProgress = 0
+            }
+            try? modelContext.save()
         }
     }
 
@@ -355,16 +427,7 @@ struct IssuePlaylistView: View {
             showingSFPLSheet = true
             return
         }
-        let magName = issue.publication?.name ?? issue.title
-        flipsterImporter.startPull(magazineName: magName, forceRedownload: forceRedownload, in: modelContext)
-    }
-
-    private func toggleRead(_ article: Article) {
-        article.isRead.toggle()
-        article.readProgress = article.isRead ? 1.0 : 0.0
-        if article.isRead {
-            DiaryManager.recordArticleSaved(article, in: modelContext)
-        }
-        try? modelContext.save()
+        let targetName = issue.publication?.name ?? "The New Yorker"
+        flipsterImporter.startPull(magazineName: targetName, forceRedownload: forceRedownload, in: modelContext)
     }
 }

@@ -1,42 +1,41 @@
-# Montaigne — Personal Longform Reading App (iOS / SwiftUI)
+# Montaigne — Personal Magazine & Substack Reading App (iOS / SwiftUI)
 
-Inspired by Celine Nguyen’s [*why don’t we have more personal software?*](https://www.personalcanon.com/p/why-dont-we-have-more-personal-software), **Montaigne** is a personal native iOS reading app for essays, magazine issues, Substack newsletters, and synced book highlights.
+Faithfully inspired by Celine Nguyen’s [*why don’t we have more personal software?*](https://www.personalcanon.com/p/why-dont-we-have-more-personal-software), **Montaigne** is a focused native iOS reading app for **magazines, Substack newsletters, and longform essays**.
 
-Zero external dependencies — built purely with **SwiftUI**, **SwiftData**, and **WebKit** (`iOS 17+`).
+*(Book, Kindle, and Notion sync code has been preserved separately on the `book-app` branch so Montaigne stays true to Celine’s magazine & essay vision.)*
+
+Zero external dependencies — built purely with **SwiftUI**, **SwiftData**, **PDFKit**, and **WebKit** (`iOS 17+`).
 
 ---
 
 ## Features
 
-- **Finish-First Explore Screen**
-  - **Continue Reading** hero card at the very top to nudge you toward finishing essays in progress.
-  - Instagram-Stories-style **Publications** row pre-seeded with **personal canon (Substack)**, **The Atlantic**, **NYT Magazine**, **NYT Books & Opinion**, **The New Yorker**, **The Paris Review**, **Bookforum**, and **The New York Review of Books**.
-  - Easy **Add Substack** (by handle, `*.substack.com`, or custom domain), **Add Magazine/RSS**, or **Save Single Link**.
-- **Magazine Issue Playlists & Authenticated Offline Downloads**
-  - Articles are grouped into Spotify-style issue playlists with read completion progress.
-  - **Download Issue** uses a hidden `WKWebView` attached to `WKWebsiteDataStore.default()`—reusing any subscriber login you signed into inside Montaigne (Substack paid posts, *The Atlantic*, *The New York Times*, etc.). Supports pause, resume, re-download, and offline cache deletion.
-- **Dual-Mode Reader & Quote Saving**
-  - **Clean Reader Mode**: warm New York serif typography, adjustable font size, and tap-any-paragraph quote saving.
-  - **Live Web Mode**: read directly inside an authenticated `WKWebView`; selecting text brings up a floating **Save Quote** pill, and **Save Offline** captures the authenticated page cleanly into Reader Mode.
+- **Habit-First Explore Screen**
+  - Compact **Continue reading** card at the top showing both your in-progress essay and current magazine issue (with fanned 3-cover artwork) to nudge completion over discovery.
+  - Instagram-Stories-style **Publications** strip with lock indicators on subscriber publications and tinted `New issue` / `N new` badges (pre-seeded with *personal canon*, *The Atlantic*, *NYT Magazine*, *NYT Books & Opinion*, *The New Yorker*, *The Paris Review*, *Bookforum*, and *The New York Review of Books*).
+  - Inline **Reading diary** horizontal strip right on Explore.
+- **Color-Washed Magazine Issue Playlists & Offline Downloads**
+  - Each magazine issue opens as a full-bleed k-means color-washed playlist with a fanned 3-cover hero, borderless article rows, checkmarked read thumbnails, and per-article quote counts.
+  - **Download Issue** uses a hidden `WKWebView` attached to `WKWebsiteDataStore.default()`—reusing your in-app subscriber sessions (Substack paid posts, *The Atlantic*, *NYT*, etc.)—and includes optional **SF Public Library (Flipster)** offline issue import for *The New Yorker*, *The Atlantic*, and *NYRB*.
+- **Editorial Reader & Morphing Floating Glass Toolbar**
+  - Crisp white reading sheet framed inside the article’s subtle k-means tint.
+  - **Clean Reader Mode** (refined serif typography, tap any paragraph to save a quote) & **Live Web Mode** (authenticated `WKWebView` with floating **Save quote** / **Copy** pill).
+  - **Morphing Liquid Glass Bottom Bar**: tap the cover thumbnail to smoothly morph into a **`Your library · 1 of N ↑ ↓`** stepper; scroll down to collapse into a minimal **`domain.com 👓`** pill; tap `❝` for a dedicated k-means tinted **per-article quotes** view.
 - **Hobonichi-Inspired Reading Diary (0 → 1, No Streak Guilt)**
-  - Monthly Calendar Grid and Week-by-Week views.
-  - Any single reading action (saving a link, highlighting a quote, or syncing a Kindle / Goodreads / Margins reading day) fills that day’s square with cover artwork; quiet days stay peacefully blank.
-  - Tapping a day opens a translucent **k-means color-tinted** diary entry (ignoring white/black/grayscale unless the artwork is B&W) with a cover image switcher if you logged multiple pieces that day.
-- **Color-Shifting Quote Browser**
-  - Scroll through passages from Magazines, Substack, and Kindle while the background smoothly shifts to match each piece’s extracted cover palette.
-  - One-tap copy or iOS Share Sheet to text quotes to friends.
-- **Kindle, Goodreads & Margins Sync**
-  - **Kindle Highlights (`read.amazon.com/notebook`)**: sign into Amazon once in-app and tap **Sync Highlights Now** (deduplicated across syncs; also stamps annotation dates in your Reading Diary).
-  - **Kindle Reading Activity (`amazon.com/kindle/reading/insights`)**: switch to the **Reading Days** tab in Kindle Sync to stamp daily Kindle reading days into your Reading Diary—even on days without highlights.
-  - **Kindle File Import fallback**: import `My Clippings.txt` or exported Kindle `.html` notebooks.
-  - **Goodreads Sync**: enter your Goodreads User ID or profile URL for live RSS shelf sync (`currently-reading` & `read` with cover art and dates finished—no password required), or import `goodreads_library_export.csv`.
-  - **Margins Sync**: import **Margins Book Tracker** CSV exports into your Reading Diary and **Margins Highlights** Markdown (`.md`) files into Quotes & Diary.
+  - **Month view**: edge-to-edge zero-gap calendar grid where any single essay save or quote fills the day’s square with cover art (blank quiet days, quiet `N DAYS OF MONTAIGNE` footer).
+  - **Week view**: `WEEK of ...` serif headers with horizontal scrolling day-card strips.
+  - **Day detail**: full-bleed translucent k-means wash, cover artwork switcher, `← Date →` page-turning arrows, horizontal paging quote carousel (`• • • ✦ • • •`), and collapsible saved links.
+- **Emergence-Inspired Color-Shifting Quote Browser**
+  - Scroll through passages grouped by time (`Today`, `Yesterday`, `This week`) while the entire viewport shifts continuously through luminous pastel washes matching each quote’s k-means palette.
+  - Multiple quotes from the same piece collapse cleanly behind an expandable `N more quotes` pill.
+- **Floating Glass Tab Bar**
+  - `Library`, `Quotes`, `Lists`, and `Explore` inside a translucent pill, paired with a dedicated circular `+` button to save any link, Substack, or magazine feed.
 
 ---
 
 ## Running on Your iPhone (Xcode on macOS)
 
-1. Open `Montaigne.xcodeproj` in **Xcode 15 or 16+** on your Mac.
-2. Select the **Montaigne** project in the navigator → **Signing & Capabilities** → choose your Apple ID under **Team** (a free Apple ID works for personal devices) and change the **Bundle Identifier** if needed (e.g. `com.yourname.montaigne`).
-3. Connect your iPhone (or choose an iOS 17+/18+ Simulator) and press **⌘R** to build and run.
-4. Open **Accounts & Sync** (top-left icon on Explore, or top of Library) to sign into your Substack, *Atlantic*, *NYT*, or Amazon Kindle accounts and connect Goodreads or Margins.
+1. Open `Montaigne.xcodeproj` in **Xcode 16+** on your Mac.
+2. Select the **Montaigne** project → **Signing & Capabilities** → choose your Apple ID under **Team** and adjust the **Bundle Identifier** if needed.
+3. Connect your iPhone (or choose an iOS Simulator) and press **⌘R** to build and run.
+4. Tap the top-right profile icon on **Explore** to connect your Substack subscriptions, magazine logins, or SF Public Library card.

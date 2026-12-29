@@ -1,358 +1,440 @@
 import SwiftData
 import SwiftUI
 
-/// Hobonichi Techo-inspired Reading Diary:
-/// Focuses gently on going from 0 → 1 reading action per day (saving a link, highlighting a quote,
-/// or syncing a Kindle / Goodreads / Margins reading day). No daily counters, no streak warnings:
-/// active days bloom with an illustration or book cover; quiet days stay calmly blank.
+/// Hobonichi Techo-inspired Reading Diary matching Celine Nguyen's Montaigne:
+/// - Month view: edge-to-edge zero-gap calendar grid, full-bleed cover art squares,
+///   white top-right day numbers, serif small-caps month headers, and "N DAYS OF MONTAIGNE" footer.
+/// - Week view: "WEEK of NOVEMBER 23" serif headers with horizontal scrolling day-card strips.
+/// - Pure 0→1 philosophy for magazines, Substacks, and saved quotes—blank quiet days, zero streak guilt.
 struct ReadingDiaryView: View {
-    @Environment(\.modelContext) private var modelContext
-    @Query(sort: \DiaryEntry.date, order: .reverse) private var diaryEntries: [DiaryEntry]
-    @Query(sort: \BookReadingActivity.activityDate, order: .reverse) private var bookActivities: [BookReadingActivity]
+    @Environment(\.dismiss) private var dismiss
+    @Query(sort: \DiaryEntry.date, order: .forward) private var diaryEntries: [DiaryEntry]
 
-    enum CalendarMode: String, CaseIterable {
-        case month = "Month"
-        case week = "Week"
+    enum DiaryMode {
+        case month
+        case week
     }
 
-    @State private var mode: CalendarMode = .month
-    @State private var displayedMonth: Date = Date()
+    @State private var mode: DiaryMode = .month
     @State private var selectedEntry: DiaryEntry?
-    @State private var showingAccountsHub = false
 
-    private let calendar = Calendar.current
-    private let weekdays = ["S", "M", "T", "W", "T", "F", "S"]
+    private var calendar: Calendar {
+        var cal = Calendar(identifier: .gregorian)
+        cal.firstWeekday = 2 // Monday-first Hobonichi layout (M Tu W Th F Sa Su)
+        return cal
+    }
+
+    private let weekdayHeaders = ["M", "Tu", "W", "Th", "F", "Sa", "Su"]
+
+    private var activeEntries: [DiaryEntry] {
+        diaryEntries.filter(\.hasActivity)
+    }
 
     private var entriesByDayKey: [String: DiaryEntry] {
-        Dictionary(uniqueKeysWithValues: diaryEntries.map { ($0.dayKey, $0) })
+        Dictionary(uniqueKeysWithValues: activeEntries.map { ($0.dayKey, $0) })
+    }
+
+    private var firstActiveDayKey: String? {
+        activeEntries.first?.dayKey
+    }
+
+    /// Returns months from earliest activity (or 2 months ago) through the current month.
+    private var displayedMonths: [Date] {
+        let cal = calendar
+        let now = Date()
+        let currentMonthStart = cal.date(from: cal.dateComponents([.year, .month], from: now)) ?? now
+        let earliestEntryMonth: Date = {
+            if let firstDate = activeEntries.first?.date,
+               let start = cal.date(from: cal.dateComponents([.year, .month], from: firstDate)) {
+                return start
+            }
+            return cal.date(byAdding: .month, value: -1, to: currentMonthStart) ?? currentMonthStart
+        }()
+
+        let minStart = min(
+            earliestEntryMonth,
+            cal.date(byAdding: .month, value: -1, to: currentMonthStart) ?? currentMonthStart
+        )
+
+        var months: [Date] = []
+        var cursor = minStart
+        while cursor <= currentMonthStart && months.count < 18 {
+            months.append(cursor)
+            guard let next = cal.date(byAdding: .month, value: 1, to: cursor) else { break }
+            cursor = next
+        }
+        return months.isEmpty ? [currentMonthStart] : months
+    }
+
+    /// Returns Monday-anchored weeks covering recent activity up through this week.
+    private var displayedWeeks: [Date] {
+        let cal = calendar
+        let now = cal.startOfDay(for: Date())
+        let currentWeekStart = startOfWeek(for: now)
+        let earliestWeekStart: Date = {
+            if let first = activeEntries.first?.date {
+                return startOfWeek(for: first)
+            }
+            return cal.date(byAdding: .weekOfYear, value: -3, to: currentWeekStart) ?? currentWeekStart
+        }()
+
+        let start = min(
+            earliestWeekStart,
+            cal.date(byAdding: .weekOfYear, value: -3, to: currentWeekStart) ?? currentWeekStart
+        )
+
+        var weeks: [Date] = []
+        var cursor = start
+        while cursor <= currentWeekStart && weeks.count < 24 {
+            weeks.append(cursor)
+            guard let next = cal.date(byAdding: .weekOfYear, value: 1, to: cursor) else { break }
+            cursor = next
+        }
+        return weeks.reversed()
     }
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    headerControls
+        ZStack(alignment: .top) {
+            AppTheme.paperBackground.ignoresSafeArea()
 
-                    if mode == .month {
-                        monthGrid
-                    } else {
-                        weekTimeline
-                    }
-
-                    quietPhilosophyFooter
-                }
-                .padding(.horizontal, 18)
-                .padding(.vertical, 12)
-            }
-            .background(AppTheme.paperBackground)
-            .navigationTitle("Reading Diary")
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        showingAccountsHub = true
-                    } label: {
-                        Label("Sync Books", systemImage: "arrow.triangle.2.circlepath")
-                    }
-                }
-            }
-            .sheet(item: $selectedEntry) { entry in
-                DiaryDayDetailView(entry: entry)
-            }
-            .sheet(isPresented: $showingAccountsHub) {
-                AccountConnectionsView()
-            }
-        }
-    }
-
-    // MARK: - Month / Week Switcher & Navigation
-
-    private var headerControls: some View {
-        VStack(spacing: 12) {
-            Picker("Calendar View", selection: $mode) {
-                ForEach(CalendarMode.allCases, id: \.self) { m in
-                    Text(m.rawValue).tag(m)
-                }
-            }
-            .pickerStyle(.segmented)
-
-            HStack {
-                Button {
-                    shiftDisplayedPeriod(by: -1)
-                } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.subheadline.weight(.semibold))
-                        .padding(8)
-                        .background(AppTheme.cardSurface)
-                        .clipShape(Circle())
-                }
-
-                Spacer()
-
-                Text(DateFormatters.monthYear.string(from: displayedMonth))
-                    .font(AppTheme.serifTitle(21, weight: .semibold))
-                    .foregroundStyle(AppTheme.primaryInk)
-
-                Spacer()
-
-                Button {
-                    shiftDisplayedPeriod(by: 1)
-                } label: {
-                    Image(systemName: "chevron.right")
-                        .font(.subheadline.weight(.semibold))
-                        .padding(8)
-                        .background(AppTheme.cardSurface)
-                        .clipShape(Circle())
-                }
-            }
-        }
-    }
-
-    // MARK: - Monthly Grid (Hobonichi Square Tiles)
-
-    private var monthGrid: some View {
-        let days = daysInDisplayedMonth()
-        let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 7)
-
-        return VStack(spacing: 10) {
-            LazyVGrid(columns: columns, spacing: 8) {
-                ForEach(Array(weekdays.enumerated()), id: \.offset) { _, symbol in
-                    Text(symbol)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(AppTheme.secondaryInk)
-                }
-            }
-
-            LazyVGrid(columns: columns, spacing: 8) {
-                ForEach(Array(days.enumerated()), id: \.offset) { _, date in
-                    if let date {
-                        monthDayCell(for: date)
-                    } else {
-                        Color.clear.aspectRatio(0.84, contentMode: .fit)
-                    }
-                }
-            }
-        }
-        .padding(14)
-        .background(AppTheme.cardSurface)
-        .overlay(RoundedRectangle(cornerRadius: 18).stroke(AppTheme.subtleBorder, lineWidth: 1))
-        .clipShape(RoundedRectangle(cornerRadius: 18))
-    }
-
-    private func monthDayCell(for date: Date) -> some View {
-        let key = date.diaryDayKey
-        let entry = entriesByDayKey[key]
-        let dayNum = calendar.component(.day, from: date)
-        let isToday = calendar.isDateInToday(date)
-
-        return Button {
-            if let entry, entry.hasActivity {
-                selectedEntry = entry
-            }
-        } label: {
-            Color.clear
-                .aspectRatio(0.84, contentMode: .fit)
-                .overlay {
-                    if let entry, entry.hasActivity {
-                        if let cover = KindleSyncService.highResAmazonCoverURL(entry.selectedCoverImageURL),
-                           !cover.isEmpty {
-                            MontaigneCoverImage(urlString: cover) {
-                                tintedDayFill(entry)
+            ScrollViewReader { proxy in
+                ScrollView(showsIndicators: false) {
+                    VStack(spacing: 30) {
+                        if mode == .month {
+                            ForEach(displayedMonths, id: \.self) { monthStart in
+                                monthSection(for: monthStart)
+                                    .id(monthStart)
                             }
+                            daysCounterFooter
                         } else {
-                            tintedDayFill(entry)
-                        }
-                    } else {
-                        RoundedRectangle(cornerRadius: 8)
-                            .fill(AppTheme.paperBackground)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8)
-                                    .stroke(isToday ? AppTheme.accentTerracotta : AppTheme.subtleBorder, lineWidth: isToday ? 1.5 : 1)
-                            )
-                    }
-                }
-                .overlay(alignment: .topLeading) {
-                    Text("\(dayNum)")
-                        .font(.caption2.weight(isToday ? .bold : .medium))
-                        .foregroundStyle(
-                            (entry?.hasActivity == true) ? .white : AppTheme.secondaryInk
-                        )
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 2)
-                        .background(
-                            (entry?.hasActivity == true)
-                                ? Color.black.opacity(0.42)
-                                : Color.clear
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: 5))
-                        .padding(4)
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-        }
-        .buttonStyle(.plain)
-        .disabled(entry?.hasActivity != true)
-    }
-
-    // MARK: - Week-by-Week Planner View
-
-    private var weekTimeline: some View {
-        let weekDates = currentWeekDates()
-        return VStack(spacing: 10) {
-            ForEach(weekDates, id: \.self) { date in
-                let key = date.diaryDayKey
-                let entry = entriesByDayKey[key]
-                let dayBooks = bookActivities.filter { $0.diaryDayKey == key }
-
-                Button {
-                    if let entry, entry.hasActivity {
-                        selectedEntry = entry
-                    }
-                } label: {
-                    HStack(spacing: 14) {
-                        VStack(spacing: 2) {
-                            Text(date.formatted(.dateTime.weekday(.abbreviated)).uppercased())
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(AppTheme.secondaryInk)
-                            Text("\(calendar.component(.day, from: date))")
-                                .font(AppTheme.serifTitle(20, weight: .bold))
-                                .foregroundStyle(calendar.isDateInToday(date) ? AppTheme.accentTerracotta : AppTheme.primaryInk)
-                        }
-                        .frame(width: 46)
-
-                        if let entry, entry.hasActivity {
-                            if let cover = entry.selectedCoverImageURL, !cover.isEmpty {
-                                MontaigneCoverImage(urlString: cover) {
-                                    tintedDayFill(entry)
-                                }
-                                .frame(width: 52, height: 64)
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
-                            } else {
-                                tintedDayFill(entry)
-                                    .frame(width: 52, height: 64)
-                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                            ForEach(displayedWeeks, id: \.self) { weekStart in
+                                weekSection(for: weekStart)
+                                    .id(weekStart)
                             }
-
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(weekRowHeadline(entry: entry, books: dayBooks))
-                                    .font(AppTheme.serifTitle(15, weight: .medium))
-                                    .foregroundStyle(AppTheme.primaryInk)
-                                    .lineLimit(2)
-                                Text(weekRowSources(entry: entry, books: dayBooks))
-                                    .font(.caption)
-                                    .foregroundStyle(AppTheme.secondaryInk)
-                            }
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        } else {
-                            Text("Quiet day")
-                                .font(.subheadline)
-                                .foregroundStyle(AppTheme.secondaryInk.opacity(0.5))
-                            Spacer()
                         }
                     }
-                    .padding(14)
-                    .background(
-                        entry?.hasActivity == true
-                            ? Color(hex: entry?.primaryColorHex ?? "#9E785F").opacity(0.09)
-                            : AppTheme.cardSurface
-                    )
-                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.subtleBorder, lineWidth: 1))
-                    .clipShape(RoundedRectangle(cornerRadius: 14))
+                    .padding(.top, 68)
+                    .padding(.bottom, 110)
                 }
-                .buttonStyle(.plain)
-                .disabled(entry?.hasActivity != true)
+                .onAppear {
+                    if mode == .month, let last = displayedMonths.last {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                            proxy.scrollTo(last, anchor: .bottom)
+                        }
+                    }
+                }
             }
+
+            topFloatingHeader
+        }
+        .toolbar(.hidden, for: .navigationBar)
+        .navigationDestination(item: $selectedEntry) { entry in
+            DiaryDayDetailView(entry: entry)
         }
     }
 
-    private var quietPhilosophyFooter: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "leaf")
-                .foregroundStyle(AppTheme.accentSage)
-                .padding(.top, 2)
-            Text("One saved essay, one quote, or a Kindle reading day fills a square. Empty days stay blank—no streaks, no guilt.")
-                .font(.caption)
-                .foregroundStyle(AppTheme.secondaryInk)
+    // MARK: - Top Floating Header
+
+    private var topFloatingHeader: some View {
+        HStack {
+            GlassCircleButton(systemName: "chevron.left", size: 40, iconSize: 16) {
+                dismiss()
+            }
+
+            Spacer()
+
+            Text("Reading diary")
+                .font(AppTheme.uiTitle(18, weight: .semibold))
+                .foregroundStyle(AppTheme.primaryInk)
+
+            Spacer()
+
+            GlassCircleButton(
+                systemName: mode == .month ? "line.3.horizontal.decrease" : "calendar",
+                size: 40,
+                iconSize: 15
+            ) {
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.85)) {
+                    mode = (mode == .month) ? .week : .month
+                }
+            }
+            .accessibilityLabel(mode == .month ? "Switch to Week View" : "Switch to Month View")
         }
-        .padding(14)
-        .background(AppTheme.cardSurface)
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.subtleBorder, lineWidth: 1))
-    }
-
-    // MARK: - Helpers
-
-    private func tintedDayFill(_ entry: DiaryEntry) -> some View {
-        ZStack {
+        .padding(.horizontal, 18)
+        .padding(.top, 8)
+        .padding(.bottom, 8)
+        .background(
             LinearGradient(
                 colors: [
-                    Color(hex: entry.primaryColorHex),
-                    Color(hex: entry.secondaryColorHex)
+                    AppTheme.paperBackground,
+                    AppTheme.paperBackground.opacity(0.92),
+                    AppTheme.paperBackground.opacity(0.0)
                 ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
+                startPoint: .top,
+                endPoint: .bottom
             )
-            Image(systemName: fallbackSymbol(for: entry))
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.white.opacity(0.85))
-                .padding(.top, 12)
+            .ignoresSafeArea(edges: .top)
+        )
+    }
+
+    // MARK: - Month View (Zero-Gap Hobonichi Grid)
+
+    private func monthSection(for monthStart: Date) -> some View {
+        let cells = monthGridCells(for: monthStart)
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 0), count: 7)
+
+        return VStack(spacing: 14) {
+            Text(DateFormatters.monthYear.string(from: monthStart).uppercased())
+                .font(AppTheme.stationeryHeader(17))
+                .tracking(1.6)
+                .foregroundStyle(AppTheme.primaryInk)
+
+            VStack(spacing: 0) {
+                // Weekday header bar
+                LazyVGrid(columns: columns, spacing: 0) {
+                    ForEach(weekdayHeaders, id: \.self) { label in
+                        Text(label)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(AppTheme.secondaryInk)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                    }
+                }
+                .overlay(alignment: .bottom) {
+                    Rectangle().fill(AppTheme.subtleBorder).frame(height: 0.6)
+                }
+
+                // Zero-gap square day cells
+                LazyVGrid(columns: columns, spacing: 0) {
+                    ForEach(Array(cells.enumerated()), id: \.offset) { _, date in
+                        monthCell(for: date)
+                    }
+                }
+            }
+            .background(AppTheme.cardSurface)
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14)
+                    .stroke(AppTheme.subtleBorder, lineWidth: 0.8)
+            )
+            .padding(.horizontal, 16)
         }
     }
 
-    private func fallbackSymbol(for entry: DiaryEntry) -> String {
-        if !entry.loggedBookActivityIDs.isEmpty { return "book.closed.fill" }
-        if !entry.savedQuoteIDs.isEmpty { return "quote.opening" }
-        return "doc.text.fill"
-    }
+    private func monthCell(for date: Date?) -> some View {
+        Group {
+            if let date {
+                let entry = entriesByDayKey[date.diaryDayKey]
+                let dayNum = calendar.component(.day, from: date)
+                let isToday = calendar.isDateInToday(date)
 
-    private func weekRowHeadline(entry: DiaryEntry, books: [BookReadingActivity]) -> String {
-        if let firstBook = books.first {
-            return firstBook.bookTitle
-        }
-        if !entry.savedQuoteIDs.isEmpty {
-            return "Collected passages & reading notes"
-        }
-        return "Saved longform reading"
-    }
-
-    private func weekRowSources(entry: DiaryEntry, books: [BookReadingActivity]) -> String {
-        var tags: [String] = []
-        if !entry.savedArticleIDs.isEmpty { tags.append("Essays") }
-        if !entry.savedQuoteIDs.isEmpty { tags.append("Quotes") }
-        let bookSources = Set(books.map(\.source.rawValue)).sorted()
-        tags.append(contentsOf: bookSources)
-        return tags.joined(separator: " · ")
-    }
-
-    private func shiftDisplayedPeriod(by offset: Int) {
-        let component: Calendar.Component = (mode == .month) ? .month : .weekOfYear
-        if let next = calendar.date(byAdding: component, value: offset, to: displayedMonth) {
-            displayedMonth = next
-        }
-    }
-
-    private func daysInDisplayedMonth() -> [Date?] {
-        guard let monthInterval = calendar.dateInterval(of: .month, for: displayedMonth),
-              let dayRange = calendar.range(of: .day, in: .month, for: displayedMonth) else {
-            return []
-        }
-        let firstWeekday = calendar.component(.weekday, from: monthInterval.start)
-        let leadingBlanks = max(0, firstWeekday - 1)
-        var result: [Date?] = Array(repeating: nil, count: leadingBlanks)
-
-        for day in dayRange {
-            if let date = calendar.date(byAdding: .day, value: day - 1, to: monthInterval.start) {
-                result.append(date)
+                Button {
+                    if let entry { selectedEntry = entry }
+                } label: {
+                    Color.clear
+                        .aspectRatio(1.0, contentMode: .fit)
+                        .overlay {
+                            if let entry {
+                                MontaigneCoverImage(urlString: entry.selectedCoverImageURL) {
+                                    LinearGradient(
+                                        colors: [
+                                            Color(hex: entry.primaryColorHex),
+                                            Color(hex: entry.secondaryColorHex)
+                                        ],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                }
+                                .clipped()
+                            } else {
+                                AppTheme.cardSurface
+                            }
+                        }
+                        .overlay(alignment: .topTrailing) {
+                            Text("\(dayNum)")
+                                .font(.system(size: 12, weight: entry != nil || isToday ? .semibold : .medium))
+                                .foregroundStyle(entry != nil ? .white : AppTheme.primaryInk)
+                                .shadow(color: entry != nil ? .black.opacity(0.45) : .clear, radius: 2, y: 1)
+                                .padding(.top, 4)
+                                .padding(.trailing, 5)
+                        }
+                        .overlay {
+                            Rectangle()
+                                .stroke(AppTheme.subtleBorder.opacity(0.7), lineWidth: 0.4)
+                        }
+                        .clipped()
+                }
+                .buttonStyle(.plain)
+                .disabled(entry == nil)
+            } else {
+                Color.clear
+                    .aspectRatio(1.0, contentMode: .fit)
+                    .background(AppTheme.cardSurface)
+                    .overlay {
+                        Rectangle()
+                            .stroke(AppTheme.subtleBorder.opacity(0.5), lineWidth: 0.4)
+                    }
             }
         }
-        return result
     }
 
-    private func currentWeekDates() -> [Date] {
-        guard let interval = calendar.dateInterval(of: .weekOfYear, for: displayedMonth) else {
-            return []
+    private var daysCounterFooter: some View {
+        let count = activeEntries.count
+        return VStack(spacing: 12) {
+            VStack(spacing: 3) {
+                Text("\(count) \(count == 1 ? "DAY" : "DAYS") OF")
+                Text("MONTAIGNE")
+            }
+            .font(AppTheme.stationeryHeader(13))
+            .tracking(1.8)
+            .foregroundStyle(AppTheme.secondaryInk)
+
+            HStack(spacing: 5) {
+                Image(systemName: "sparkle")
+                    .font(.system(size: 10))
+                Circle()
+                    .frame(width: 7, height: 7)
+            }
+            .foregroundStyle(AppTheme.tertiaryInk)
         }
-        return (0..<7).compactMap { calendar.date(byAdding: .day, value: $0, to: interval.start) }
+        .padding(.top, 12)
+        .padding(.bottom, 16)
+    }
+
+    // MARK: - Week-by-Week View (Horizontal Hobonichi Strips)
+
+    private func weekSection(for weekStart: Date) -> some View {
+        let dates = (0..<7).compactMap { calendar.date(byAdding: .day, value: $0, to: weekStart) }
+
+        return VStack(alignment: .leading, spacing: 12) {
+            // "WEEK of NOVEMBER 23" mixed regular + italic serif header
+            (
+                Text("WEEK ")
+                    .font(AppTheme.stationeryHeader(16))
+                    .tracking(1.2)
+                    .foregroundColor(AppTheme.primaryInk)
+                + Text("of ")
+                    .font(.system(size: 16, weight: .regular, design: .serif).italic())
+                    .foregroundColor(AppTheme.secondaryInk)
+                + Text(DateFormatters.monthDay.string(from: weekStart).uppercased())
+                    .font(AppTheme.stationeryHeader(16))
+                    .tracking(1.2)
+                    .foregroundColor(AppTheme.primaryInk)
+            )
+            .padding(.horizontal, 18)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 0) {
+                    ForEach(Array(dates.enumerated()), id: \.offset) { idx, date in
+                        weekDayCard(date: date, entry: entriesByDayKey[date.diaryDayKey])
+
+                        if idx < dates.count - 1 {
+                            Rectangle()
+                                .fill(AppTheme.subtleBorder)
+                                .frame(width: 0.7)
+                        }
+                    }
+                }
+                .background(AppTheme.cardSurface)
+                .clipShape(RoundedRectangle(cornerRadius: 16))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16)
+                        .stroke(AppTheme.subtleBorder, lineWidth: 0.8)
+                )
+                .padding(.horizontal, 16)
+            }
+        }
+    }
+
+    private func weekDayCard(date: Date, entry: DiaryEntry?) -> some View {
+        let dayNum = calendar.component(.day, from: date)
+        let weekday = hobonichiWeekdayLabel(for: date)
+        let isFirstMontaigneDay = (entry?.dayKey == firstActiveDayKey) && firstActiveDayKey != nil
+
+        return Button {
+            if let entry { selectedEntry = entry }
+        } label: {
+            VStack(spacing: 10) {
+                HStack {
+                    if isFirstMontaigneDay {
+                        HStack(spacing: 3) {
+                            Image(systemName: "sparkle")
+                                .font(.system(size: 9))
+                            Circle().frame(width: 6, height: 6)
+                        }
+                        .foregroundStyle(AppTheme.primaryInk)
+                    } else {
+                        Text(weekday)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(AppTheme.primaryInk)
+                    }
+                    Spacer()
+                    Text("\(dayNum)")
+                        .font(.system(size: 12, weight: .regular))
+                        .foregroundStyle(AppTheme.secondaryInk)
+                }
+
+                if let entry {
+                    MontaigneCoverImage(urlString: entry.selectedCoverImageURL) {
+                        LinearGradient(
+                            colors: [
+                                Color.luminousWash(hex: entry.primaryColorHex, intensity: 0.45),
+                                Color.luminousWash(hex: entry.secondaryColorHex, intensity: 0.25)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    }
+                    .frame(width: 96, height: 96)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                } else {
+                    Color.clear
+                        .frame(width: 96, height: 96)
+                }
+            }
+            .padding(10)
+            .frame(width: 116)
+        }
+        .buttonStyle(.plain)
+        .disabled(entry == nil)
+    }
+
+    // MARK: - Calendar Helpers
+
+    private func startOfWeek(for date: Date) -> Date {
+        let startOfDay = calendar.startOfDay(for: date)
+        let comps = calendar.dateComponents([.yearForWeekOfYear, .weekOfYear], from: startOfDay)
+        return calendar.date(from: comps) ?? startOfDay
+    }
+
+    private func monthGridCells(for monthStart: Date) -> [Date?] {
+        guard let range = calendar.range(of: .day, in: .month, for: monthStart) else { return [] }
+        // weekday: 1=Sun, 2=Mon, ... 7=Sat -> convert to Monday=0 ... Sunday=6
+        let rawWeekday = calendar.component(.weekday, from: monthStart)
+        let leadingBlanks = (rawWeekday + 5) % 7
+
+        var cells: [Date?] = Array(repeating: nil, count: leadingBlanks)
+        for day in range {
+            if let d = calendar.date(byAdding: .day, value: day - 1, to: monthStart) {
+                cells.append(d)
+            }
+        }
+        while cells.count % 7 != 0 {
+            cells.append(nil)
+        }
+        return cells
+    }
+
+    private func hobonichiWeekdayLabel(for date: Date) -> String {
+        switch calendar.component(.weekday, from: date) {
+        case 1: return "Su"
+        case 2: return "M"
+        case 3: return "Tu"
+        case 4: return "W"
+        case 5: return "Th"
+        case 6: return "F"
+        case 7: return "Sa"
+        default: return ""
+        }
     }
 }

@@ -10,10 +10,9 @@ final class DiaryEntry {
     var dominantHexColors: [String]
     var savedArticleIDs: [UUID]
     var savedQuoteIDs: [UUID]
-    var loggedBookActivityIDs: [UUID]
 
     var hasActivity: Bool {
-        !savedArticleIDs.isEmpty || !savedQuoteIDs.isEmpty || !loggedBookActivityIDs.isEmpty
+        !savedArticleIDs.isEmpty || !savedQuoteIDs.isEmpty
     }
 
     var primaryColorHex: String {
@@ -30,8 +29,7 @@ final class DiaryEntry {
         availableCoverImageURLs: [String] = [],
         dominantHexColors: [String] = ["#9E785F", "#D9C7B8"],
         savedArticleIDs: [UUID] = [],
-        savedQuoteIDs: [UUID] = [],
-        loggedBookActivityIDs: [UUID] = []
+        savedQuoteIDs: [UUID] = []
     ) {
         self.dayKey = date.diaryDayKey
         self.date = Calendar.current.startOfDay(for: date)
@@ -40,6 +38,5 @@ final class DiaryEntry {
         self.dominantHexColors = dominantHexColors
         self.savedArticleIDs = savedArticleIDs
         self.savedQuoteIDs = savedQuoteIDs
-        self.loggedBookActivityIDs = loggedBookActivityIDs
     }
 }

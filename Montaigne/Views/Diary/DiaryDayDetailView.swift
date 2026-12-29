@@ -1,576 +1,479 @@
 import SwiftData
 import SwiftUI
 
-/// Daily Diary Entry sheet featuring:
-/// - Translucent k-means gradient background derived from the day's chosen cover artwork
-/// - Cover image selector when multiple articles or books were logged that day
-/// - Saved Quotes, Saved Essays, and Kindle / Goodreads / Margins Book Reading Activity
+/// Celine Nguyen's Diary Day Detail page:
+/// - Full-bleed translucent k-means gradient wash derived from the day's cover artwork
+/// - Centered cover image (tappable to pick among that day's artwork when multiple exist)
+/// - `← November 29 →` page-turning arrows + weekday label
+/// - Collapsible `N quotes ⌄` horizontal paging carousel with `• • • ✦ • • •` dot indicator
+/// - Collapsible `N links ⌄` list of saved essays from that day
 struct DiaryDayDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
 
-    @Bindable var entry: DiaryEntry
-
+    @Query(sort: \DiaryEntry.date, order: .forward) private var allEntries: [DiaryEntry]
     @Query(sort: \Article.savedAt, order: .reverse) private var allArticles: [Article]
     @Query(sort: \Quote.createdAt, order: .reverse) private var allQuotes: [Quote]
-    @Query(sort: \BookReadingActivity.activityDate, order: .reverse) private var allBookActivities: [BookReadingActivity]
 
-    @State private var editingActivity: BookReadingActivity?
-    @State private var showingAddBookSheet = false
+    @State private var currentEntry: DiaryEntry
+    @State private var quotesExpanded = true
+    @State private var linksExpanded = true
+    @State private var showingCoverPicker = false
+    @State private var activeQuoteIndex = 0
+
+    init(entry: DiaryEntry) {
+        _currentEntry = State(initialValue: entry)
+    }
+
+    private var activeEntries: [DiaryEntry] {
+        allEntries.filter(\.hasActivity)
+    }
+
+    private var currentIndexInTimeline: Int? {
+        activeEntries.firstIndex(where: { $0.dayKey == currentEntry.dayKey })
+    }
+
+    private var previousEntry: DiaryEntry? {
+        guard let idx = currentIndexInTimeline, idx > 0 else { return nil }
+        return activeEntries[idx - 1]
+    }
+
+    private var nextEntry: DiaryEntry? {
+        guard let idx = currentIndexInTimeline, idx + 1 < activeEntries.count else { return nil }
+        return activeEntries[idx + 1]
+    }
 
     private var dayArticles: [Article] {
-        let idSet = Set(entry.savedArticleIDs)
+        let idSet = Set(currentEntry.savedArticleIDs)
         return allArticles.filter { idSet.contains($0.id) }
     }
 
     private var dayQuotes: [Quote] {
-        let idSet = Set(entry.savedQuoteIDs)
-        return allQuotes.filter { idSet.contains($0.id) || $0.diaryDayKey == entry.dayKey }
+        let idSet = Set(currentEntry.savedQuoteIDs)
+        return allQuotes.filter { idSet.contains($0.id) || $0.diaryDayKey == currentEntry.dayKey }
     }
 
-    private var dayBookActivities: [BookReadingActivity] {
-        let idSet = Set(entry.loggedBookActivityIDs)
-        return allBookActivities.filter { idSet.contains($0.id) || $0.diaryDayKey == entry.dayKey }
+    private var shareSummaryText: String {
+        var lines = [DateFormatters.diaryHeader.string(from: currentEntry.date)]
+        for q in dayQuotes.prefix(5) {
+            lines.append("\n\(q.shareableText)")
+        }
+        return lines.joined(separator: "\n")
     }
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                LinearGradient(
-                    colors: [
-                        Color(hex: entry.primaryColorHex).opacity(0.28),
-                        Color(hex: entry.secondaryColorHex).opacity(0.14),
-                        AppTheme.paperBackground
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-                .ignoresSafeArea()
+        ZStack(alignment: .top) {
+            Color.emergenceBackdrop(
+                primaryHex: currentEntry.primaryColorHex,
+                secondaryHex: currentEntry.secondaryColorHex,
+                strong: false
+            )
+            .ignoresSafeArea()
+            .animation(.easeInOut(duration: 0.45), value: currentEntry.primaryColorHex)
 
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 22) {
-                        headerCoverSection
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 22) {
+                    // Centered square cover artwork (tap to switch if multiple covers)
+                    coverArtworkHero
+                        .padding(.top, 58)
 
-                        if entry.availableCoverImageURLs.count > 1 {
-                            coverPickerStrip
-                        }
-
-                        if !dayQuotes.isEmpty {
-                            quotesSection
-                        }
-
-                        if !dayBookActivities.isEmpty {
-                            bookActivitySection
-                        }
-
-                        if !dayArticles.isEmpty {
-                            articlesSection
-                        }
+                    if showingCoverPicker && currentEntry.availableCoverImageURLs.count > 1 {
+                        coverPickerStrip
+                            .transition(.opacity.combined(with: .move(edge: .top)))
                     }
-                    .padding(20)
-                }
-            }
-            .navigationTitle(DateFormatters.diaryHeader.string(from: entry.date))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        showingAddBookSheet = true
-                    } label: {
-                        Label("Log Book", systemImage: "book.badge.plus")
+
+                    // ← November 29 →  /  Sunday
+                    dateNavigationRow
+
+                    // Collapsible horizontal quotes carousel
+                    if !dayQuotes.isEmpty {
+                        quotesCarouselSection
+                    }
+
+                    // Collapsible links list
+                    if !dayArticles.isEmpty {
+                        linksSection
                     }
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                }
+                .padding(.bottom, 110)
             }
-            .sheet(item: $editingActivity) { activity in
-                DiaryBookPickerSheet(
-                    entry: entry,
-                    existingActivity: activity,
-                    knownBooks: knownBooksCatalog
-                )
-            }
-            .sheet(isPresented: $showingAddBookSheet) {
-                DiaryBookPickerSheet(
-                    entry: entry,
-                    existingActivity: nil,
-                    knownBooks: knownBooksCatalog
-                )
-            }
-            .onAppear {
-                if entry.selectedCoverImageURL == nil, let fallbackCover = resolveFallbackCover() {
-                    DiaryManager.selectCover(fallbackCover, for: entry, in: modelContext)
-                }
-            }
+
+            topFloatingControls
+        }
+        .toolbar(.hidden, for: .navigationBar)
+        .onAppear {
+            resolveCoverIfNeeded()
+        }
+        .onChange(of: currentEntry.dayKey) { _, _ in
+            activeQuoteIndex = 0
+            showingCoverPicker = false
+            resolveCoverIfNeeded()
         }
     }
 
-    private func resolveFallbackCover() -> String? {
-        for quote in dayQuotes {
-            if let url = quote.coverImageURL ?? quote.article?.coverImageURL ?? quote.article?.issue?.coverImageURL,
-               !url.isEmpty {
-                return url
+    // MARK: - Top Controls
+
+    private var topFloatingControls: some View {
+        HStack {
+            GlassCircleButton(systemName: "chevron.left", size: 40, iconSize: 16) {
+                dismiss()
             }
-        }
-        for article in dayArticles {
-            if let url = article.coverImageURL ?? article.issue?.coverImageURL, !url.isEmpty {
-                return url
+
+            Spacer()
+
+            ShareLink(item: shareSummaryText) {
+                Image(systemName: "square.and.arrow.up")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(AppTheme.primaryInk)
+                    .frame(width: 40, height: 40)
+                    .background(.ultraThinMaterial, in: Circle())
+                    .overlay(Circle().stroke(Color.white.opacity(0.65), lineWidth: 0.75))
+                    .shadow(color: .black.opacity(0.08), radius: 8, y: 3)
             }
+            .buttonStyle(.plain)
         }
-        return dayBookActivities.compactMap(\.coverImageURL).first { !$0.isEmpty }
+        .padding(.horizontal, 18)
+        .padding(.top, 8)
     }
 
-    // MARK: - Cover Header
+    // MARK: - Centered Cover Hero + Picker
 
-    @ViewBuilder
-    private var headerCoverSection: some View {
-        if let coverURL = KindleSyncService.highResAmazonCoverURL(entry.selectedCoverImageURL),
-           !coverURL.isEmpty {
-            MontaigneCoverImage(urlString: coverURL) {
-                RoundedRectangle(cornerRadius: 18)
-                    .fill(Color(hex: entry.primaryColorHex).opacity(0.25))
+    private var coverArtworkHero: some View {
+        Button {
+            if currentEntry.availableCoverImageURLs.count > 1 {
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                    showingCoverPicker.toggle()
+                }
             }
-            .frame(maxWidth: .infinity)
-            .frame(height: 220)
-            .clipShape(RoundedRectangle(cornerRadius: 18))
-            .shadow(color: Color(hex: entry.primaryColorHex).opacity(0.25), radius: 14, y: 6)
+        } label: {
+            ZStack(alignment: .bottomTrailing) {
+                MontaigneCoverImage(urlString: currentEntry.selectedCoverImageURL) {
+                    RoundedRectangle(cornerRadius: 18)
+                        .fill(Color.luminousWash(hex: currentEntry.primaryColorHex, intensity: 0.45))
+                        .overlay {
+                            Image(systemName: "quote.opening")
+                                .font(.title2)
+                                .foregroundStyle(Color(hex: currentEntry.primaryColorHex))
+                        }
+                }
+                .frame(width: 112, height: 112)
+                .clipShape(RoundedRectangle(cornerRadius: 18))
+                .shadow(color: .black.opacity(0.14), radius: 14, y: 6)
+
+                if currentEntry.availableCoverImageURLs.count > 1 {
+                    Image(systemName: "photo.on.rectangle.angled")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(AppTheme.primaryInk)
+                        .padding(6)
+                        .background(.ultraThinMaterial, in: Circle())
+                        .offset(x: 6, y: 6)
+                }
+            }
         }
+        .buttonStyle(.plain)
     }
 
     private var coverPickerStrip: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("CHOOSE COVER ARTWORK")
-                .font(.caption2.weight(.semibold))
-                .tracking(1.0)
+        VStack(spacing: 8) {
+            Text("Choose cover for this day")
+                .font(.caption.weight(.medium))
                 .foregroundStyle(AppTheme.secondaryInk)
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 10) {
-                    ForEach(entry.availableCoverImageURLs, id: \.self) { urlStr in
-                        let isSelected = entry.selectedCoverImageURL == urlStr
+                    ForEach(currentEntry.availableCoverImageURLs, id: \.self) { urlStr in
+                        let isSelected = currentEntry.selectedCoverImageURL == urlStr
                         Button {
-                            DiaryManager.selectCover(urlStr, for: entry, in: modelContext)
+                            DiaryManager.selectCover(urlStr, for: currentEntry, in: modelContext)
                         } label: {
-                            if !urlStr.isEmpty {
-                                MontaigneCoverImage(urlString: urlStr) {
-                                    Color.gray.opacity(0.2)
-                                }
-                                .frame(width: 56, height: 56)
-                                .clipShape(RoundedRectangle(cornerRadius: 10))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 10)
-                                        .stroke(isSelected ? Color(hex: entry.primaryColorHex) : .clear, lineWidth: 2.5)
-                                )
+                            MontaigneCoverImage(urlString: urlStr) {
+                                Color.gray.opacity(0.2)
                             }
+                            .frame(width: 54, height: 54)
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10)
+                                    .stroke(isSelected ? AppTheme.primaryInk : .clear, lineWidth: 2.5)
+                            )
                         }
                         .buttonStyle(.plain)
                     }
                 }
+                .padding(.horizontal, 20)
             }
         }
     }
 
-    // MARK: - Saved Quotes
+    // MARK: - ← Date → Page-Turning Header
 
-    private var quotesSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("QUOTES")
-                .font(.caption.weight(.semibold))
-                .tracking(1.1)
-                .foregroundStyle(AppTheme.secondaryInk)
+    private var dateNavigationRow: some View {
+        HStack {
+            GlassCircleButton(systemName: "arrow.left", size: 40, iconSize: 15) {
+                if let prev = previousEntry {
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        currentEntry = prev
+                    }
+                }
+            }
+            .opacity(previousEntry != nil ? 1 : 0.32)
+            .disabled(previousEntry == nil)
 
-            ForEach(dayQuotes) { quote in
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("“\(quote.text)”")
-                        .font(AppTheme.serifBody(17))
+            Spacer()
+
+            VStack(spacing: 2) {
+                Text(DateFormatters.diaryHeader.string(from: currentEntry.date))
+                    .font(AppTheme.uiTitle(30, weight: .bold))
+                    .foregroundStyle(AppTheme.primaryInk)
+
+                Text(DateFormatters.weekdayFull.string(from: currentEntry.date))
+                    .font(AppTheme.uiTitle(23, weight: .semibold))
+                    .foregroundStyle(AppTheme.secondaryInk)
+            }
+
+            Spacer()
+
+            GlassCircleButton(systemName: "arrow.right", size: 40, iconSize: 15) {
+                if let next = nextEntry {
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        currentEntry = next
+                    }
+                }
+            }
+            .opacity(nextEntry != nil ? 1 : 0.32)
+            .disabled(nextEntry == nil)
+        }
+        .padding(.horizontal, 20)
+    }
+
+    // MARK: - Horizontal Paging Quotes Carousel
+
+    private var quotesCarouselSection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.22)) {
+                        quotesExpanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Text("\(dayQuotes.count) quote\(dayQuotes.count == 1 ? "" : "s")")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(AppTheme.primaryInk)
+                        Image(systemName: quotesExpanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(AppTheme.secondaryInk)
+                    }
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+
+                if quotesExpanded && dayQuotes.count > 1 {
+                    sparkleDotIndicator
+                }
+            }
+            .padding(.horizontal, 20)
+
+            if quotesExpanded {
+                TabView(selection: $activeQuoteIndex) {
+                    ForEach(Array(dayQuotes.enumerated()), id: \.element.id) { idx, quote in
+                        diaryQuoteCard(quote)
+                            .padding(.horizontal, 18)
+                            .tag(idx)
+                    }
+                }
+                .tabViewStyle(.page(indexDisplayMode: .never))
+                .frame(height: 365)
+            }
+        }
+    }
+
+    private var sparkleDotIndicator: some View {
+        let maxDots = min(dayQuotes.count, 7)
+        let activeDot = min(activeQuoteIndex, maxDots - 1)
+        return HStack(spacing: 5) {
+            ForEach(0..<maxDots, id: \.self) { i in
+                if i == activeDot {
+                    Image(systemName: "sparkle")
+                        .font(.system(size: 9, weight: .bold))
                         .foregroundStyle(AppTheme.primaryInk)
+                } else {
+                    Circle()
+                        .fill(AppTheme.primaryInk.opacity(0.22))
+                        .frame(width: 5, height: 5)
+                }
+            }
+        }
+    }
+
+    private func diaryQuoteCard(_ quote: Quote) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            // Source header
+            HStack(alignment: .top, spacing: 12) {
+                ZStack(alignment: .bottomTrailing) {
+                    MontaigneCoverImage(urlString: quote.coverImageURL) {
+                        Color.luminousWash(hex: quote.keyColorHex, intensity: 0.4)
+                    }
+                    .frame(width: 48, height: 48)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+
+                    Image(systemName: "bookmark.fill")
+                        .font(.system(size: 10))
+                        .foregroundStyle(AppTheme.secondaryInk)
+                        .padding(3)
+                        .background(AppTheme.cardSurface, in: RoundedRectangle(cornerRadius: 4))
+                        .offset(x: 3, y: 3)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(quote.sourceTitle)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(AppTheme.primaryInk)
+                        .lineLimit(2)
+
+                    HStack(spacing: 4) {
+                        if !quote.sourceAuthor.isEmpty {
+                            Text(quote.sourceAuthor)
+                        } else {
+                            Text(quote.publicationName)
+                        }
+                        Text(", \(DateFormatters.shortDate.string(from: quote.createdAt))")
+                            .foregroundStyle(AppTheme.secondaryInk)
+                    }
+                    .font(.system(size: 13))
+                    .foregroundStyle(AppTheme.primaryInk.opacity(0.75))
+                    .lineLimit(1)
+
+                    FormattedSourceURLLine(urlString: quote.sourceURL)
+                }
+
+                Spacer(minLength: 0)
+            }
+
+            // Serif passage
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(quote.text)
+                        .font(AppTheme.serifBody(17))
+                        .lineSpacing(6)
+                        .foregroundStyle(AppTheme.primaryInk)
+                        .textSelection(.enabled)
 
                     if !quote.note.isEmpty {
                         Text(quote.note)
-                            .font(.caption)
+                            .font(.subheadline)
                             .foregroundStyle(AppTheme.secondaryInk)
-                    }
-
-                    HStack {
-                        Text([quote.sourceAuthor, quote.sourceTitle].filter { !$0.isEmpty }.joined(separator: " · "))
-                            .font(.caption)
-                            .foregroundStyle(Color(hex: quote.keyColorHex))
-                        Spacer()
-                        ShareLink(item: quote.shareableText) {
-                            Image(systemName: "square.and.arrow.up")
-                                .font(.caption)
-                        }
-                    }
-                }
-                .padding(16)
-                .background(AppTheme.cardSurface.opacity(0.92))
-                .clipShape(RoundedRectangle(cornerRadius: 14))
-                .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.subtleBorder, lineWidth: 1))
-            }
-        }
-    }
-
-    // MARK: - Kindle / Goodreads / Margins Book Activity
-
-    private var bookActivitySection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("BOOKS & READING ACTIVITY")
-                .font(.caption.weight(.semibold))
-                .tracking(1.1)
-                .foregroundStyle(AppTheme.secondaryInk)
-
-            ForEach(dayBookActivities) { activity in
-                HStack(spacing: 12) {
-                    if let cover = activity.coverImageURL, !cover.isEmpty {
-                        MontaigneCoverImage(urlString: cover) {
-                            Color(hex: activity.keyColorHex).opacity(0.25)
-                        }
-                        .frame(width: 44, height: 64)
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
-                    } else {
-                        RoundedRectangle(cornerRadius: 6)
-                            .fill(Color(hex: activity.keyColorHex).opacity(0.22))
-                            .frame(width: 44, height: 64)
-                            .overlay {
-                                Image(systemName: "book.closed")
-                                    .foregroundStyle(Color(hex: activity.keyColorHex))
+                            .padding(.leading, 10)
+                            .overlay(alignment: .leading) {
+                                Rectangle()
+                                    .fill(Color(hex: quote.keyColorHex).opacity(0.5))
+                                    .frame(width: 2)
                             }
                     }
+                }
+            }
 
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 6) {
-                            Text(activity.source.rawValue.uppercased())
-                                .font(.caption2.weight(.bold))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Color(hex: activity.keyColorHex).opacity(0.15))
-                                .foregroundStyle(Color(hex: activity.keyColorHex))
-                                .clipShape(Capsule())
+            Spacer(minLength: 0)
 
-                            Text(activity.kind.rawValue)
-                                .font(.caption2)
-                                .foregroundStyle(AppTheme.secondaryInk)
-                        }
-
-                        Text(activity.bookTitle)
-                            .font(AppTheme.serifTitle(16, weight: .semibold))
-                            .foregroundStyle(AppTheme.primaryInk)
-
-                        if !activity.bookAuthor.isEmpty {
-                            Text(activity.bookAuthor)
-                                .font(.caption)
-                                .foregroundStyle(AppTheme.secondaryInk)
-                        }
-                    }
-                    Spacer()
-
-                    Image(systemName: "pencil")
+            HStack {
+                Text("Saved, \(DateFormatters.relativeSavedLabel(for: quote.createdAt))")
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.secondaryInk)
+                Spacer()
+                ShareLink(item: quote.shareableText) {
+                    Image(systemName: "square.and.arrow.up")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(AppTheme.secondaryInk)
                 }
-                .padding(14)
-                .background(AppTheme.cardSurface.opacity(0.92))
-                .clipShape(RoundedRectangle(cornerRadius: 14))
-                .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.subtleBorder, lineWidth: 1))
-                .contentShape(RoundedRectangle(cornerRadius: 14))
-                .onTapGesture {
-                    editingActivity = activity
+            }
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(AppTheme.cardSurface)
+        .clipShape(RoundedRectangle(cornerRadius: 22))
+        .shadow(color: .black.opacity(0.06), radius: 14, y: 5)
+    }
+
+    // MARK: - Collapsible Links Section
+
+    private var linksSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.22)) {
+                    linksExpanded.toggle()
                 }
+            } label: {
+                HStack(spacing: 6) {
+                    Text("\(dayArticles.count) link\(dayArticles.count == 1 ? "" : "s")")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(AppTheme.primaryInk)
+                    Image(systemName: linksExpanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(AppTheme.secondaryInk)
+                    Spacer()
+                }
+                .padding(.horizontal, 20)
+            }
+            .buttonStyle(.plain)
+
+            if linksExpanded {
+                VStack(spacing: 10) {
+                    ForEach(dayArticles) { article in
+                        NavigationLink {
+                            ArticleReaderView(
+                                article: article,
+                                queue: dayArticles,
+                                queueName: DateFormatters.diaryHeader.string(from: currentEntry.date)
+                            )
+                        } label: {
+                            HStack(spacing: 12) {
+                                MontaigneCoverImage(urlString: article.coverImageURL ?? article.issue?.coverImageURL) {
+                                    Color.luminousWash(hex: article.keyColorHex, intensity: 0.35)
+                                }
+                                .frame(width: 44, height: 44)
+                                .clipShape(RoundedRectangle(cornerRadius: 9))
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(article.title)
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundStyle(AppTheme.primaryInk)
+                                        .lineLimit(2)
+                                        .multilineTextAlignment(.leading)
+
+                                    FormattedSourceURLLine(urlString: article.url)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption)
+                                    .foregroundStyle(AppTheme.tertiaryInk)
+                            }
+                            .padding(14)
+                            .background(AppTheme.cardSurface.opacity(0.95))
+                            .clipShape(RoundedRectangle(cornerRadius: 16))
+                            .shadow(color: .black.opacity(0.04), radius: 8, y: 3)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 18)
             }
         }
     }
 
-    private var knownBooksCatalog: [DiaryBookOption] {
-        var bestByBaseKey: [String: DiaryBookOption] = [:]
-        var orderedKeys: [String] = []
-
-        func normalizedBaseKey(_ title: String) -> String {
-            var t = title.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-            if let colon = t.firstIndex(of: ":") { t = String(t[..<colon]) }
-            if let paren = t.firstIndex(of: "(") { t = String(t[..<paren]) }
-            let alnum = t.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }
-            return String(String.UnicodeScalarView(alnum))
-        }
-
-        func cleanAuthor(_ raw: String) -> String {
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let comma = trimmed.firstIndex(of: ",") {
-                let last = trimmed[..<comma].trimmingCharacters(in: .whitespaces)
-                let first = trimmed[trimmed.index(after: comma)...].trimmingCharacters(in: .whitespaces)
-                if !first.isEmpty && !last.isEmpty && !first.contains(",") {
-                    return "\(first) \(last)"
-                }
-            }
-            return trimmed
-        }
-
-        func appendIfValid(title: String, author: String, coverURL: String?, primaryHex: String, secondaryHex: String) {
-            let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty,
-                  trimmed.caseInsensitiveCompare("Kindle Reading Session") != .orderedSame,
-                  !trimmed.hasPrefix("Kindle Book ("),
-                  trimmed.range(of: #"^\{[0-9A-Fa-f-]{32,}\}"#, options: .regularExpression) == nil else {
+    private func resolveCoverIfNeeded() {
+        guard currentEntry.selectedCoverImageURL == nil else { return }
+        for quote in dayQuotes {
+            if let url = quote.coverImageURL ?? quote.article?.coverImageURL ?? quote.article?.issue?.coverImageURL,
+               !url.isEmpty {
+                DiaryManager.selectCover(url, for: currentEntry, in: modelContext)
                 return
             }
-            let baseKey = normalizedBaseKey(trimmed)
-            guard !baseKey.isEmpty else { return }
-
-            let formattedAuthor = cleanAuthor(author)
-            let highResCover = KindleSyncService.highResAmazonCoverURL(coverURL)
-
-            if let existing = bestByBaseKey[baseKey] {
-                // Merge: prefer the shorter cleaner title (e.g. "Station Eleven" over "Station Eleven: A Novel (...)"),
-                // and keep whichever has cover artwork and author metadata.
-                let chosenTitle = trimmed.count < existing.title.count ? trimmed : existing.title
-                let chosenAuthor = !existing.author.isEmpty ? existing.author : formattedAuthor
-                let chosenCover = existing.coverImageURL ?? highResCover
-                let chosenPrimary = existing.coverImageURL != nil ? existing.primaryHex : primaryHex
-                let chosenSecondary = existing.coverImageURL != nil ? existing.secondaryHex : secondaryHex
-                bestByBaseKey[baseKey] = DiaryBookOption(
-                    title: chosenTitle,
-                    author: chosenAuthor,
-                    coverImageURL: chosenCover,
-                    primaryHex: chosenPrimary,
-                    secondaryHex: chosenSecondary
-                )
-            } else {
-                orderedKeys.append(baseKey)
-                bestByBaseKey[baseKey] = DiaryBookOption(
-                    title: trimmed,
-                    author: formattedAuthor,
-                    coverImageURL: highResCover,
-                    primaryHex: primaryHex,
-                    secondaryHex: secondaryHex
-                )
+        }
+        for article in dayArticles {
+            if let url = article.coverImageURL ?? article.issue?.coverImageURL, !url.isEmpty {
+                DiaryManager.selectCover(url, for: currentEntry, in: modelContext)
+                return
             }
         }
-
-        for act in allBookActivities {
-            appendIfValid(
-                title: act.bookTitle,
-                author: act.bookAuthor,
-                coverURL: act.coverImageURL,
-                primaryHex: act.keyColorHex,
-                secondaryHex: act.secondaryColorHex
-            )
-        }
-        for q in allQuotes where q.sourceKind == .kindle {
-            appendIfValid(
-                title: q.sourceTitle,
-                author: q.sourceAuthor,
-                coverURL: q.coverImageURL,
-                primaryHex: q.keyColorHex,
-                secondaryHex: q.secondaryColorHex
-            )
-        }
-        return orderedKeys.compactMap { bestByBaseKey[$0] }
-    }
-
-    // MARK: - Saved Essays & Magazine Pieces
-
-    private var articlesSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("ESSAYS & LINKS")
-                .font(.caption.weight(.semibold))
-                .tracking(1.1)
-                .foregroundStyle(AppTheme.secondaryInk)
-
-            ForEach(dayArticles) { article in
-                NavigationLink {
-                    ArticleReaderView(article: article)
-                } label: {
-                    HStack(spacing: 12) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(article.publicationName.uppercased())
-                                .font(.caption2.weight(.bold))
-                                .foregroundStyle(Color(hex: article.keyColorHex))
-                            Text(article.title)
-                                .font(AppTheme.serifTitle(16, weight: .medium))
-                                .foregroundStyle(AppTheme.primaryInk)
-                                .multilineTextAlignment(.leading)
-                            if !article.author.isEmpty {
-                                Text(article.author)
-                                    .font(.caption)
-                                    .foregroundStyle(AppTheme.secondaryInk)
-                            }
-                        }
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(14)
-                    .background(AppTheme.cardSurface.opacity(0.92))
-                    .clipShape(RoundedRectangle(cornerRadius: 14))
-                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.subtleBorder, lineWidth: 1))
-                }
-                .buttonStyle(.plain)
-            }
-        }
-    }
-}
-
-// MARK: - Tap-to-Assign / Log Book Picker Sheet
-
-private struct DiaryBookOption: Identifiable {
-    let id = UUID()
-    let title: String
-    let author: String
-    let coverImageURL: String?
-    let primaryHex: String
-    let secondaryHex: String
-}
-
-private struct DiaryBookPickerSheet: View {
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.modelContext) private var modelContext
-
-    @Bindable var entry: DiaryEntry
-    let existingActivity: BookReadingActivity?
-    let knownBooks: [DiaryBookOption]
-
-    @State private var customTitle: String = ""
-    @State private var customAuthor: String = ""
-    @State private var searchText: String = ""
-
-    private var filteredBooks: [DiaryBookOption] {
-        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return knownBooks }
-        return knownBooks.filter {
-            $0.title.lowercased().contains(q) || $0.author.lowercased().contains(q)
-        }
-    }
-
-    var body: some View {
-        NavigationStack {
-            List {
-                if !knownBooks.isEmpty {
-                    Section("Your Kindle & Library Books") {
-                        ForEach(filteredBooks) { book in
-                            Button {
-                                apply(
-                                    title: book.title,
-                                    author: book.author,
-                                    coverURL: book.coverImageURL,
-                                    primaryHex: book.primaryHex,
-                                    secondaryHex: book.secondaryHex
-                                )
-                            } label: {
-                                HStack(spacing: 12) {
-                                    if let cover = book.coverImageURL, let url = URL(string: cover) {
-                                        AsyncImage(url: url) { phase in
-                                            if case .success(let img) = phase {
-                                                img.resizable().aspectRatio(contentMode: .fill)
-                                            } else {
-                                                Color(hex: book.primaryHex).opacity(0.25)
-                                            }
-                                        }
-                                        .frame(width: 36, height: 52)
-                                        .clipShape(RoundedRectangle(cornerRadius: 5))
-                                    } else {
-                                        RoundedRectangle(cornerRadius: 5)
-                                            .fill(Color(hex: book.primaryHex).opacity(0.22))
-                                            .frame(width: 36, height: 52)
-                                            .overlay {
-                                                Image(systemName: "book.closed")
-                                                    .font(.caption)
-                                                    .foregroundStyle(Color(hex: book.primaryHex))
-                                            }
-                                    }
-
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(book.title)
-                                            .font(.subheadline.weight(.semibold))
-                                            .foregroundStyle(AppTheme.primaryInk)
-                                        if !book.author.isEmpty {
-                                            Text(book.author)
-                                                .font(.caption)
-                                                .foregroundStyle(AppTheme.secondaryInk)
-                                        }
-                                    }
-                                    Spacer()
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Section("Or Enter a Book Manually") {
-                    TextField("Book title", text: $customTitle)
-                    TextField("Author (optional)", text: $customAuthor)
-                    Button("Save Book to This Day") {
-                        let trimmedTitle = customTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !trimmedTitle.isEmpty else { return }
-                        apply(
-                            title: trimmedTitle,
-                            author: customAuthor.trimmingCharacters(in: .whitespacesAndNewlines),
-                            coverURL: nil,
-                            primaryHex: "#5B4A3E",
-                            secondaryHex: "#D4C4B4"
-                        )
-                    }
-                    .disabled(customTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-            .searchable(text: $searchText, prompt: "Filter books")
-            .navigationTitle(existingActivity == nil ? "Log Book Read" : "Assign Book")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-            }
-            .onAppear {
-                if let existingActivity,
-                   existingActivity.bookTitle.caseInsensitiveCompare("Kindle Reading Session") != .orderedSame {
-                    customTitle = existingActivity.bookTitle
-                    customAuthor = existingActivity.bookAuthor
-                }
-            }
-        }
-    }
-
-    private func apply(
-        title: String,
-        author: String,
-        coverURL: String?,
-        primaryHex: String,
-        secondaryHex: String
-    ) {
-        if let existingActivity {
-            existingActivity.bookTitle = title
-            existingActivity.bookAuthor = author
-            existingActivity.coverImageURL = coverURL
-            existingActivity.keyColorHex = primaryHex
-            existingActivity.secondaryColorHex = secondaryHex
-            existingActivity.dedupFingerprint = BookReadingActivity.makeFingerprint(
-                source: existingActivity.source,
-                kind: existingActivity.kind,
-                bookTitle: title,
-                dayKey: entry.dayKey
-            )
-            DiaryManager.recordBookActivity(existingActivity, in: modelContext)
-        } else {
-            let activity = BookReadingActivity(
-                bookTitle: title,
-                bookAuthor: author,
-                coverImageURL: coverURL,
-                keyColorHex: primaryHex,
-                secondaryColorHex: secondaryHex,
-                source: .kindle,
-                kind: .readingSession,
-                activityDate: entry.date
-            )
-            modelContext.insert(activity)
-            DiaryManager.recordBookActivity(activity, in: modelContext)
-        }
-
-        if let coverURL, !coverURL.isEmpty {
-            DiaryManager.selectCover(coverURL, for: entry, in: modelContext)
-        } else {
-            try? modelContext.save()
-        }
-        dismiss()
     }
 }

@@ -1,22 +1,18 @@
 import SwiftData
 import SwiftUI
 
-/// Central Accounts & Sync Hub:
-/// - Substack sign-in & automatic subscription sync
-/// - Unified Kindle hub (live progress, highlights, Reading Days, file imports & maintenance)
+/// Accounts & Subscriptions Hub (Magazines & Substack only):
+/// - Substack sign-in & automatic subscription import
+/// - SF Public Library (Flipster) eMagazine card for offline issues like The New Yorker
 /// - Magazine subscriber logins (shared WKWebView cookie store for reading & offline downloads)
 struct AccountConnectionsView: View {
     @Environment(\.dismiss) private var dismiss
 
-    @ObservedObject private var kindleSync = KindleSyncService.shared
     @ObservedObject private var substackSync = SubstackSyncService.shared
-    @ObservedObject private var notionSync = NotionSyncService.shared
 
     @State private var activeSignInTarget: SignInTarget?
     @State private var showingSubstackSyncSheet = false
-    @State private var showingKindleSyncSheet = false
     @State private var showingSFPLSheet = false
-    @State private var showingNotionSheet = false
 
     struct SignInTarget: Identifiable {
         let id = UUID()
@@ -39,7 +35,7 @@ struct AccountConnectionsView: View {
             name: "The New York Times",
             subtitle: "Access NYT Magazine, Books & Opinion in-app",
             icon: "newspaper",
-            colorHex: "#2A2B2E",
+            colorHex: "#1F2124",
             url: URL(string: "https://myaccount.nytimes.com/auth/login")!
         ),
         SignInTarget(
@@ -53,7 +49,7 @@ struct AccountConnectionsView: View {
             name: "NY Review of Books",
             subtitle: "Sign in for NYRB issue playlists",
             icon: "scroll",
-            colorHex: "#4F5D3A",
+            colorHex: "#8B1D1D",
             url: URL(string: "https://www.nybooks.com/account/login/")!
         )
     ]
@@ -70,8 +66,8 @@ struct AccountConnectionsView: View {
                             Image(systemName: "envelope.open.fill")
                                 .font(.title3)
                                 .foregroundStyle(.white)
-                                .frame(width: 38, height: 38)
-                                .background(Color(hex: "#D96A32"))
+                                .frame(width: 36, height: 36)
+                                .background(Color(hex: "#FF6719"))
                                 .clipShape(RoundedRectangle(cornerRadius: 9))
 
                             VStack(alignment: .leading, spacing: 2) {
@@ -85,7 +81,7 @@ struct AccountConnectionsView: View {
                             Spacer()
                             Image(systemName: "chevron.right")
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.tertiary)
                         }
                     }
 
@@ -98,85 +94,7 @@ struct AccountConnectionsView: View {
                     Text("Substack")
                 }
 
-                // MARK: Kindle
-                Section {
-                    Button {
-                        showingKindleSyncSheet = true
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "ipad.landscape")
-                                .font(.title3)
-                                .foregroundStyle(.white)
-                                .frame(width: 38, height: 38)
-                                .background(Color(hex: "#4C5E54"))
-                                .clipShape(RoundedRectangle(cornerRadius: 9))
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Kindle Sync & Tools")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(AppTheme.primaryInk)
-                                Text("Highlights, live reading progress, file imports & cover cleanup")
-                                    .font(.caption)
-                                    .foregroundStyle(AppTheme.secondaryInk)
-                            }
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-
-                    if !kindleSync.progressMessage.isEmpty {
-                        Text(kindleSync.progressMessage)
-                            .font(.caption)
-                            .foregroundStyle(AppTheme.accentSage)
-                    }
-                } header: {
-                    Text("Kindle")
-                } footer: {
-                    Text("Once signed in, Montaigne automatically checks your Kindle reading progress and recent highlights in the background.")
-                }
-
-                // MARK: Notion
-                Section {
-                    Button {
-                        showingNotionSheet = true
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "doc.text.magnifyingglass")
-                                .font(.title3)
-                                .foregroundStyle(.white)
-                                .frame(width: 38, height: 38)
-                                .background(Color(hex: "#2F3437"))
-                                .clipShape(RoundedRectangle(cornerRadius: 9))
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Notion Quotes Sync")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(AppTheme.primaryInk)
-                                Text(NotionKeychainStore.hasToken
-                                     ? "Connected · search & inspect all quotes in Notion"
-                                     : "Push Kindle, Substack & magazine quotes to Notion")
-                                    .font(.caption)
-                                    .foregroundStyle(AppTheme.secondaryInk)
-                            }
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-
-                    if !notionSync.statusMessage.isEmpty {
-                        Text(notionSync.statusMessage)
-                            .font(.caption)
-                            .foregroundStyle(AppTheme.accentSage)
-                    }
-                } header: {
-                    Text("Notion")
-                }
-
-                // MARK: SF Public Library
+                // MARK: SF Public Library (Magazines)
                 Section {
                     Button {
                         showingSFPLSheet = true
@@ -185,7 +103,7 @@ struct AccountConnectionsView: View {
                             Image(systemName: "building.columns.fill")
                                 .font(.title3)
                                 .foregroundStyle(.white)
-                                .frame(width: 38, height: 38)
+                                .frame(width: 36, height: 36)
                                 .background(Color(hex: "#2C5E7A"))
                                 .clipShape(RoundedRectangle(cornerRadius: 9))
 
@@ -193,18 +111,18 @@ struct AccountConnectionsView: View {
                                 Text("SF Public Library")
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(AppTheme.primaryInk)
-                                Text("Pull & browse Flipster eMagazines with your SFPL card")
+                                Text("Pull offline Flipster eMagazines (The New Yorker, NYRB, Atlantic)")
                                     .font(.caption)
                                     .foregroundStyle(AppTheme.secondaryInk)
                             }
                             Spacer()
                             Image(systemName: "chevron.right")
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.tertiary)
                         }
                     }
                 } header: {
-                    Text("Public Library")
+                    Text("Library eMagazines")
                 }
 
                 // MARK: Magazine Logins
@@ -238,10 +156,10 @@ struct AccountConnectionsView: View {
                 } header: {
                     Text("Magazine Subscriptions")
                 } footer: {
-                    Text("Logins stay strictly on your iPhone inside iOS’s private WebKit cookie store and are reused automatically when reading or downloading issues offline.")
+                    Text("Logins stay on your iPhone inside iOS’s private WebKit cookie store and are reused automatically when reading or downloading magazine issues offline.")
                 }
             }
-            .navigationTitle("Accounts & Sync")
+            .navigationTitle("Accounts")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -254,14 +172,8 @@ struct AccountConnectionsView: View {
             .sheet(isPresented: $showingSubstackSyncSheet) {
                 SubstackSyncSheet()
             }
-            .sheet(isPresented: $showingKindleSyncSheet) {
-                KindleSyncSheet()
-            }
             .sheet(isPresented: $showingSFPLSheet) {
                 SFPLLibrarySheet()
-            }
-            .sheet(isPresented: $showingNotionSheet) {
-                NotionSyncSheet()
             }
         }
     }

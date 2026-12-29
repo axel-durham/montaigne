@@ -2,7 +2,7 @@ import Foundation
 import SwiftData
 
 /// Central manager for Montaigne's 0→1 Reading Diary.
-/// Whenever the user saves an article, highlights a quote, or syncs Kindle / Goodreads / Margins activity,
+/// Whenever the user saves an article or highlights a quote from a magazine or Substack,
 /// DiaryManager stamps that day's DiaryEntry, collects cover image candidates, and runs k-means tinting.
 @MainActor
 enum DiaryManager {
@@ -44,20 +44,9 @@ enum DiaryManager {
         try? context.save()
     }
 
-    static func recordBookActivity(_ activity: BookReadingActivity, in context: ModelContext) {
-        let entry = ensureEntry(for: activity.activityDate, in: context)
-        if !entry.loggedBookActivityIDs.contains(activity.id) {
-            entry.loggedBookActivityIDs.append(activity.id)
-        }
-        registerCover(activity.coverImageURL, fallbackHex: activity.keyColorHex, on: entry)
-        try? context.save()
-    }
-
-    /// Removes a quote or book activity from an old DiaryEntry (e.g. when correcting a synced Kindle date)
-    /// and deletes the DiaryEntry if no activity remains on that day.
+    /// Removes a quote from a DiaryEntry and deletes the entry if no activity remains on that day.
     static func detachItem(
         quoteID: UUID? = nil,
-        activityID: UUID? = nil,
         coverURL: String? = nil,
         fromDayKey oldKey: String,
         in context: ModelContext
@@ -69,9 +58,6 @@ enum DiaryManager {
 
         if let quoteID {
             entry.savedQuoteIDs.removeAll { $0 == quoteID }
-        }
-        if let activityID {
-            entry.loggedBookActivityIDs.removeAll { $0 == activityID }
         }
         if let coverURL, !coverURL.isEmpty {
             entry.availableCoverImageURLs.removeAll { $0 == coverURL }
