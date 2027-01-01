@@ -2,9 +2,44 @@ import Foundation
 import SwiftData
 
 /// Pre-configured curated publications matching the user's selected reading sources:
-/// Substack, The Atlantic, The New York Times, and literary magazines.
+/// Substack, The Atlantic, The New York Times, Asterisk Magazine, and literary magazines.
 @MainActor
 enum DefaultPublications {
+
+    private static let asteriskSeededKey = "montaigne.didSeedAsteriskV1"
+    private static let emptySetSeededKey = "montaigne.didSeedEmptySetV1"
+
+    static func makeAsteriskPublication(sortOrder: Int = 8) -> Publication {
+        Publication(
+            name: "Asterisk Magazine",
+            shortName: "Asterisk",
+            category: .magazine,
+            feedURL: "https://asteriskmag.com/feed",
+            homeURL: "https://asteriskmag.com",
+            loginURL: nil,
+            accentHex: "#F58220",
+            iconSystemName: "asterisk",
+            logoImageURL: "https://asteriskmag.com/assets/favicon/apple-touch-icon.png",
+            requiresSubscription: false,
+            sortOrder: sortOrder
+        )
+    }
+
+    static func makeEmptySetPublication(sortOrder: Int = 9) -> Publication {
+        Publication(
+            name: "Empty Set Magazine",
+            shortName: "Empty Set",
+            category: .magazine,
+            feedURL: "https://www.emptysetmag.com/articles/rss.xml",
+            homeURL: "https://www.emptysetmag.com",
+            loginURL: nil,
+            accentHex: "#232325",
+            iconSystemName: "curlybraces",
+            logoImageURL: "https://cdn.prod.website-files.com/6707dc700ab3e7ecb29e9644/670fe1f2ca525332d9ec06b1_ICO_256.png",
+            requiresSubscription: false,
+            sortOrder: sortOrder
+        )
+    }
 
     static func seedIfNeeded(in context: ModelContext) {
         let existingCount = (try? context.fetchCount(FetchDescriptor<Publication>())) ?? 0
@@ -106,19 +141,101 @@ enum DefaultPublications {
                 iconSystemName: "scroll",
                 requiresSubscription: true,
                 sortOrder: 7
-            )
+            ),
+            makeAsteriskPublication(sortOrder: 8),
+            makeEmptySetPublication(sortOrder: 9)
         ]
 
         for pub in defaults {
             context.insert(pub)
         }
+        UserDefaults.standard.set(true, forKey: asteriskSeededKey)
+        UserDefaults.standard.set(true, forKey: emptySetSeededKey)
         try? context.save()
     }
 
-    /// Safely deletes an `IssuePlaylist` while preserving any articles the user attached quotes to.
+    /// One-time migration that adds Asterisk Magazine for existing installs without
+    /// resurrecting it if the user later chooses to unfollow.
+    static func ensureAsteriskPublicationIfNeeded(in context: ModelContext) {
+        let allPubs = (try? context.fetch(FetchDescriptor<Publication>())) ?? []
+        let existingAsterisk = allPubs.first { pub in
+            pub.homeURL.lowercased().contains("asteriskmag.com")
+                || pub.feedURL.lowercased().contains("asteriskmag.com")
+                || pub.name.lowercased() == "asterisk"
+                || pub.name.lowercased() == "asterisk magazine"
+        }
+
+        if let existing = existingAsterisk {
+            var changed = false
+            if existing.logoImageURL?.isEmpty ?? true {
+                existing.logoImageURL = "https://asteriskmag.com/assets/favicon/apple-touch-icon.png"
+                changed = true
+            }
+            if existing.requiresSubscription || existing.loginURL != nil {
+                existing.requiresSubscription = false
+                existing.loginURL = nil
+                changed = true
+            }
+            if changed {
+                try? context.save()
+            }
+            UserDefaults.standard.set(true, forKey: asteriskSeededKey)
+            return
+        }
+
+        guard !UserDefaults.standard.bool(forKey: asteriskSeededKey) else { return }
+
+        let nextSortOrder = (allPubs.map(\.sortOrder).max() ?? 7) + 1
+        let asterisk = makeAsteriskPublication(sortOrder: nextSortOrder)
+        context.insert(asterisk)
+        UserDefaults.standard.set(true, forKey: asteriskSeededKey)
+        try? context.save()
+    }
+
+    /// One-time migration that adds Empty Set Magazine for existing installs without
+    /// resurrecting it if the user later chooses to unfollow.
+    static func ensureEmptySetPublicationIfNeeded(in context: ModelContext) {
+        let allPubs = (try? context.fetch(FetchDescriptor<Publication>())) ?? []
+        let existingEmptySet = allPubs.first { pub in
+            pub.homeURL.lowercased().contains("emptysetmag.com")
+                || pub.feedURL.lowercased().contains("emptysetmag.com")
+                || pub.name.lowercased() == "empty set"
+                || pub.name.lowercased() == "empty set magazine"
+        }
+
+        if let existing = existingEmptySet {
+            var changed = false
+            if existing.logoImageURL?.isEmpty ?? true {
+                existing.logoImageURL = "https://cdn.prod.website-files.com/6707dc700ab3e7ecb29e9644/670fe1f2ca525332d9ec06b1_ICO_256.png"
+                changed = true
+            }
+            if existing.requiresSubscription || existing.loginURL != nil {
+                existing.requiresSubscription = false
+                existing.loginURL = nil
+                changed = true
+            }
+            if changed {
+                try? context.save()
+            }
+            UserDefaults.standard.set(true, forKey: emptySetSeededKey)
+            return
+        }
+
+        guard !UserDefaults.standard.bool(forKey: emptySetSeededKey) else { return }
+
+        let nextSortOrder = (allPubs.map(\.sortOrder).max() ?? 8) + 1
+        let emptySet = makeEmptySetPublication(sortOrder: nextSortOrder)
+        context.insert(emptySet)
+        UserDefaults.standard.set(true, forKey: emptySetSeededKey)
+        try? context.save()
+    }
+
+    /// Safely deletes an `IssuePlaylist` while preserving any articles the user attached quotes to,
+    /// saved to their Library, or filed into any ReadingList.
     static func deleteIssue(_ issue: IssuePlaylist, in context: ModelContext) {
+        let listedIDs = ReadingListManager.allListedArticleIDs(in: context)
         for article in issue.articles {
-            if !article.quotes.isEmpty {
+            if !article.quotes.isEmpty || article.isSaved || listedIDs.contains(article.id) {
                 article.issue = nil
             } else {
                 context.delete(article)

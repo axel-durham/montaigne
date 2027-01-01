@@ -114,6 +114,50 @@ final class FlipsterImportService: NSObject, ObservableObject {
         return trimmed
     }
 
+    /// Returns true if an article originated from an SFPL Flipster magazine import.
+    @MainActor
+    static func isSFPLArticle(_ article: Article) -> Bool {
+        if article.issue?.issueKey.hasPrefix("sfpl-pdf-") == true { return true }
+        let lower = article.url.lowercased()
+        return lower.hasPrefix("sfpl://") || lower.contains("ezproxy.sfpl.org") || lower.contains("flipster.ebsco.com")
+    }
+
+    /// Resolves the locally cached full-color magazine PDF for an SFPL article (instant, offline, zero logins).
+    @MainActor
+    static func cachedPDFURL(for article: Article) -> URL? {
+        guard isSFPLArticle(article),
+              let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        let pdfDir = docs.appendingPathComponent("FlipsterPDFs", isDirectory: true)
+        if let issueKey = article.issue?.issueKey, !issueKey.isEmpty {
+            let safeKey = issueKey.lowercased()
+                .replacingOccurrences(of: #"[^a-z0-9]+"#, with: "-", options: .regularExpression)
+            let issuePDF = pdfDir.appendingPathComponent("\(safeKey).pdf")
+            if FileManager.default.fileExists(atPath: issuePDF.path) {
+                return issuePDF
+            }
+        }
+        let pubSlug = article.publicationName.lowercased()
+            .replacingOccurrences(of: #"[^a-z0-9]+"#, with: "-", options: .regularExpression)
+        let latestPDF = pdfDir.appendingPathComponent("\(pubSlug)-latest.pdf")
+        if FileManager.default.fileExists(atPath: latestPDF.path) {
+            return latestPDF
+        }
+        return nil
+    }
+
+    /// Parses `#page=<N>` (1-indexed) from an SFPL article URL, defaulting to page 1.
+    nonisolated static func startPageNumber(from articleURL: String) -> Int {
+        if let range = articleURL.range(of: #"(?:#page=|/page/)(\d+)"#, options: .regularExpression) {
+            let digits = articleURL[range].filter(\.isNumber)
+            if let num = Int(digits), num >= 1 {
+                return num
+            }
+        }
+        return 1
+    }
+
     private var headlessWebView: WKWebView?
     private var activeTask: Task<Void, Never>?
     private var activeModelContext: ModelContext?
@@ -601,7 +645,7 @@ final class FlipsterImportService: NSObject, ObservableObject {
         }
         // Deduplicate by canonical publication key (keeping the most recently modified cached PDF)
         var bestByKey: [String: (name: String, url: URL, modDate: Date)] = [:]
-        for url in urls where url.pathExtension.lowercased() == "pdf" {
+        for url in urls where url.pathExtension.lowercased() == "pdf" && !url.lastPathComponent.hasPrefix("sfpl-pdf-") {
             let rawSlug = url.deletingPathExtension().lastPathComponent
                 .replacingOccurrences(of: "-latest", with: "")
                 .replacingOccurrences(of: "-", with: " ")
@@ -716,6 +760,14 @@ final class FlipsterImportService: NSObject, ObservableObject {
         let displayTitle = "\(publication.name) · \(issueLabel) (SFPL)"
         let issueKey = "sfpl-pdf-\(publication.id.uuidString)-\(issueLabel.lowercased())"
 
+        // Also cache a per-issue PDF copy so past issues retain their own offline magazine pages
+        if let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
+            let pdfDir = docs.appendingPathComponent("FlipsterPDFs", isDirectory: true)
+            let safeKey = issueKey.lowercased()
+                .replacingOccurrences(of: #"[^a-z0-9]+"#, with: "-", options: .regularExpression)
+            try? data.write(to: pdfDir.appendingPathComponent("\(safeKey).pdf"))
+        }
+
         // Match existing issue by canonical issueKey, displayTitle, or equivalent normalized date label
         // (so e.g. "Jan 2027" and "JANUARY 2027" or "Jan 14, 2027" and "January 14, 2027" always merge cleanly)
         let matchingIssues = publication.issues.filter { existing in
@@ -765,7 +817,9 @@ final class FlipsterImportService: NSObject, ObservableObject {
         )
 
         // 3. Extract structured articles from PDFOutline (preferred) or intelligent page-range chunking
-        let extractedArticles = extractArticlesFromPDF(pdf)
+        let magSlug = cleanMagName.lowercased()
+            .replacingOccurrences(of: #"[^a-z0-9]+"#, with: "-", options: .regularExpression)
+        let extractedArticles = await extractArticlesFromPDF(pdf, magazineSlug: magSlug)
         guard !extractedArticles.isEmpty else {
             statusMessage = "Imported cover, but PDF had no selectable text layer."
             try? context.save()
@@ -794,8 +848,9 @@ final class FlipsterImportService: NSObject, ObservableObject {
         var addedCount = 0
 
         for (idx, piece) in extractedArticles.enumerated() {
-            let words = piece.plainText.split(whereSeparator: \.isWhitespace).count
-            let excerpt = String(piece.plainText.prefix(200)).replacingOccurrences(of: "\n", with: " ")
+            let proseOnly = PDFInlineFigureMarker.stripMarkers(from: piece.plainText)
+            let words = proseOnly.split(whereSeparator: \.isWhitespace).count
+            let excerpt = String(proseOnly.prefix(200)).replacingOccurrences(of: "\n", with: " ")
             let articleURL = sourceURL.isEmpty
                 ? "sfpl://flipster/\(issueKey)/page/\(piece.startPage)"
                 : "\(sourceURL)#page=\(piece.startPage)"
@@ -881,6 +936,7 @@ final class FlipsterImportService: NSObject, ObservableObject {
         var consensusOffset: Int
         var exactPrintedToPDF: [Int: Int]
         var pagesWithFolio: Set<Int>
+        var learnedRunningHeaders: Set<String> = []
 
         func pdfIndex(forPrintedPage printed: Int, pageCount: Int) -> Int {
             if let exact = exactPrintedToPDF[printed] {
@@ -897,7 +953,7 @@ final class FlipsterImportService: NSObject, ObservableObject {
         var isInsetPoem: Bool = false
     }
 
-    private func extractArticlesFromPDF(_ pdf: PDFDocument) -> [ExtractedPDFPiece] {
+    private func extractArticlesFromPDF(_ pdf: PDFDocument, magazineSlug: String = "magazine") async -> [ExtractedPDFPiece] {
         let pageMap = buildPrintedPageMap(pdf)
 
         // Strategy A: Use the PDF's embedded Table of Contents (PDFOutline) when available
@@ -919,8 +975,14 @@ final class FlipsterImportService: NSObject, ObservableObject {
                     let start = filtered[i].pageIndex
                     let end = (i + 1 < filtered.count) ? max(start, filtered[i + 1].pageIndex - 1) : (pdf.pageCount - 1)
                     let clampedEnd = min(pdf.pageCount - 1, max(start, min(end, start + 28)))
-                    let rawText = extractStructuredArticleText(in: pdf, fromPage: start, throughPage: clampedEnd, pageMap: pageMap)
-                    if rawText.count >= 180 {
+                    let rawText = await extractStructuredArticleText(
+                        in: pdf,
+                        fromPage: start,
+                        throughPage: clampedEnd,
+                        pageMap: pageMap,
+                        magazineSlug: magazineSlug
+                    )
+                    if PDFInlineFigureMarker.stripMarkers(from: rawText).count >= 180 {
                         pieces.append(
                             ExtractedPDFPiece(
                                 title: filtered[i].title,
@@ -938,8 +1000,8 @@ final class FlipsterImportService: NSObject, ObservableObject {
         }
 
         // Strategy B: General geometry-first Table of Contents parser (handles tabular/dot-leader TOCs like
-        // The New Yorker & NYRB AND multi-column vertical card / callout TOCs like The Atlantic, across 1-3 TOC pages)
-        let tocPieces = extractArticlesFromPrintedTOC(pdf, pageMap: pageMap)
+        // The New Yorker & NYRB AND multi-column vertical card / callout TOCs like The Atlantic & National Review)
+        let tocPieces = await extractArticlesFromPrintedTOC(pdf, pageMap: pageMap, magazineSlug: magazineSlug)
         if tocPieces.count >= 3 {
             return tocPieces
         }
@@ -1029,6 +1091,62 @@ final class FlipsterImportService: NSObject, ObservableObject {
             return trimmed
         }
 
+        // Single-token short letter overprint (e.g. "WW", "OO", "pepe" when iOS PDFKit glues faux-bold knockout chars).
+        // Must be letters only so real double-digit page numbers like 11, 22, 33, 44, 55, 66 are never collapsed!
+        if words.count == 1 && trimmed.count >= 2 && trimmed.count <= 6 && trimmed.count % 2 == 0 && trimmed.allSatisfy(\.isLetter) {
+            let halfLen = trimmed.count / 2
+            let firstHalf = String(trimmed.prefix(halfLen))
+            let secondHalf = String(trimmed.suffix(halfLen))
+            if firstHalf == secondHalf {
+                // Keep lowercase "oo"/"ee"/"mm"/"ll" and valid English doubled words, but collapse uppercase "OO"/"WW" drop-cap overprints
+                let keepExact: Set<String> = ["II", "ii", "oo", "ee", "mm", "ll", "mama", "papa", "nana", "coco", "dodo", "lulu", "tutu", "yoyo", "gogo", "momo", "nono", "soso", "booboo", "bonbon", "cancan", "murmur", "tartar", "dumdum"]
+                if !keepExact.contains(trimmed) && !keepExact.contains(trimmed.lowercased()) || (trimmed == "OO") {
+                    return firstHalf
+                }
+            }
+        }
+
+        // Character-level 2x/3x compact overprint deduplication: handles glued seams like
+        // "AMONG T H EAMONG THE" -> "AMONG THE", "BY IDR EES K A HLOONBY IDREES KAHLOON" -> "BY IDREES KAHLOON",
+        // "SUB UR B TO SUB UR B.SUBURB TO SUBURB." -> "SUBURB TO SUBURB."
+        let fullCompact = compactComparisonKey(trimmed)
+        for repeats in [3, 2] where fullCompact.count >= repeats * 3 && fullCompact.count % repeats == 0 {
+            let partLen = fullCompact.count / repeats
+            let firstPart = String(fullCompact.prefix(partLen))
+            if String(repeating: firstPart, count: repeats) == fullCompact {
+                // Build exact character-level prefix AND suffix whose compactComparisonKey == firstPart,
+                // then pick the cleaner copy (fewer intra-word spaces!).
+                var prefixEnd = trimmed.startIndex
+                var pCompact = ""
+                for idx in trimmed.indices {
+                    let ch = trimmed[idx]
+                    if !ch.isWhitespace { pCompact.append(ch.lowercased()) }
+                    if pCompact.count == partLen {
+                        prefixEnd = trimmed.index(after: idx)
+                        break
+                    }
+                }
+                let prefixCand = String(trimmed[..<prefixEnd]).trimmingCharacters(in: .whitespacesAndNewlines)
+
+                var suffixStart = trimmed.endIndex
+                var sCompactCount = 0
+                for idx in trimmed.indices.reversed() {
+                    let ch = trimmed[idx]
+                    if !ch.isWhitespace { sCompactCount += 1 }
+                    if sCompactCount == partLen {
+                        suffixStart = idx
+                        break
+                    }
+                }
+                let suffixCand = String(trimmed[suffixStart...]).trimmingCharacters(in: .whitespacesAndNewlines)
+
+                let candidates = [prefixCand, suffixCand].filter { compactComparisonKey($0) == firstPart && !$0.isEmpty }
+                if let best = candidates.min(by: { $0.count < $1.count }) {
+                    return best
+                }
+            }
+        }
+
         guard words.count >= 2 else { return trimmed }
 
         for repeats in [3, 2, 4] {
@@ -1044,20 +1162,23 @@ final class FlipsterImportService: NSObject, ObservableObject {
             }
         }
 
-        let fullCompact = compactComparisonKey(trimmed)
-        for repeats in [2, 3] where fullCompact.count >= repeats * 2 && fullCompact.count % repeats == 0 {
-            let partLen = fullCompact.count / repeats
-            let firstPart = String(fullCompact.prefix(partLen))
-            if String(repeating: firstPart, count: repeats) == fullCompact {
-                // Find the cleanest word-boundary prefix whose compactKey == firstPart
-                var acc = ""
-                for w in words {
-                    acc = acc.isEmpty ? w : (acc + " " + w)
-                    if compactComparisonKey(acc) == firstPart {
-                        return acc
-                    }
+        // Collapse consecutive 2-word or 3-word phrase overprint repeats inside a line
+        // (e.g. "BY JAMIE BY JAMIE THOMPSON" -> "BY JAMIE THOMPSON").
+        var dedupWords = words
+        for spanLen in [3, 2] {
+            var i = 0
+            while i + spanLen * 2 <= dedupWords.count {
+                let leftKey = compactComparisonKey(dedupWords[i..<(i + spanLen)].joined(separator: " "))
+                let rightKey = compactComparisonKey(dedupWords[(i + spanLen)..<(i + spanLen * 2)].joined(separator: " "))
+                if !leftKey.isEmpty && leftKey == rightKey {
+                    dedupWords.removeSubrange((i + spanLen)..<(i + spanLen * 2))
+                } else {
+                    i += 1
                 }
             }
+        }
+        if dedupWords.count < words.count {
+            return dedupWords.joined(separator: " ")
         }
         return trimmed
     }
@@ -1071,8 +1192,15 @@ final class FlipsterImportService: NSObject, ObservableObject {
         return text
     }
 
+    private static func normalizedRunningMarginKey(_ text: String) -> String {
+        text.lowercased()
+            .replacingOccurrences(of: #"\d+"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"[^a-z]"#, with: "", options: .regularExpression)
+    }
+
     /// Extracts deduplicated visual lines with bounds and font metrics from a PDF page,
-    /// stripping faux-bold / overprint duplicates at identical coordinates and vertical margin credits.
+    /// stripping faux-bold/knockout overprints (both exact and sub-line ghost selections),
+    /// multi-line `\n` hyphen artifacts, and vertical margin credits.
     private func extractVisualLines(from page: PDFPage) -> [PDFVisualLine] {
         let media = page.bounds(for: .mediaBox)
         guard let full = page.selection(for: media) else { return [] }
@@ -1080,13 +1208,30 @@ final class FlipsterImportService: NSObject, ObservableObject {
 
         var result: [PDFVisualLine] = []
         for sel in rawLines {
-            let rawText = (sel.string ?? "")
+            var rawStr = (sel.string ?? "")
                 .replacingOccurrences(of: "\u{00A0}", with: " ")
+                .replacingOccurrences(of: "\u{00AD}", with: "")
+                .replacingOccurrences(of: "\u{FFFC}", with: "")
+                // Strip non-printing ASCII control chars (e.g. \x08 backspace in National Review TOC rows)
+                .replacingOccurrences(of: #"[\x00-\x08\x0B\x0C\x0E-\x1F]"#, with: " ", options: .regularExpression)
+            // If PDFKit emitted a multi-line selection containing a hyphenated wrap ("news-\npaper"),
+            // rejoin before collapsing whitespace so it never turns into "news- paper".
+            if rawStr.contains("\n") || rawStr.contains("\r") {
+                rawStr = rawStr
+                    .replacingOccurrences(of: "\r\n", with: "\n")
+                    .replacingOccurrences(of: #"([A-Za-z]{2,})[\x{2010}\x{2011}-]\s*\n\s*([a-z]{2,})"#, with: "$1$2", options: .regularExpression)
+                    .replacingOccurrences(of: "\n", with: " ")
+            }
+            let rawText = rawStr
                 .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard !rawText.isEmpty else { continue }
 
             let text = Self.collapseDuplicateHalfLine(rawText)
+            // Skip print-production placeholder tokens (e.g. "TK 2024" in The Atlantic proofs)
+            if text.range(of: #"^TK\s*\d{4}$"#, options: [.regularExpression, .caseInsensitive]) != nil {
+                continue
+            }
             let b = sel.bounds(for: page)
             guard b.width > 1 && b.height > 1 else { continue }
             // Skip rotated vertical gutter illustration credits (tall & narrow along page edge)
@@ -1101,8 +1246,6 @@ final class FlipsterImportService: NSObject, ObservableObject {
                     && abs(existing.bounds.minY - b.minY) <= 3.5
                     && Self.compactComparisonKey(existing.text) == ck
             }) {
-                // Overprint/faux-bold text drawn 2+ times at the same coordinate signals bold even when
-                // iOS UIKit substitutes a fallback font that lacks symbolic bold traits
                 result[dupIdx].overprintCount += 1
                 result[dupIdx].isBold = true
                 if text.count < result[dupIdx].text.count {
@@ -1116,13 +1259,79 @@ final class FlipsterImportService: NSObject, ObservableObject {
                     text: text,
                     bounds: b,
                     fontSize: metrics.size,
+                    fontName: metrics.fontName,
                     isBold: metrics.isBold,
                     isItalic: metrics.isItalic,
                     overprintCount: 1
                 )
             )
         }
-        return result
+
+        // Second pass: drop narrower sub-line knockout/shadow ghost selections that sit at the exact same
+        // vertical band & overlapping horizontal position as a wider line (kills "WW W liftlift lift",
+        // "the the the", "bathtubbathtub", ": : : Architects", "o o o Ulysses").
+        guard result.count >= 2 else { return result }
+        var dropIndices: Set<Int> = []
+        let compactKeys = result.map { Self.compactComparisonKey($0.text) }
+
+        for i in result.indices {
+            if dropIndices.contains(i) { continue }
+            let a = result[i]
+            // Never let tall multi-line composite boxes (like TOC cards "64A New Age of Sail", h=102.5)
+            // swallow real single-line tokens ("64") that sit inside them!
+            guard a.bounds.height <= 42.0 else { continue }
+            let aKey = compactKeys[i]
+            for j in result.indices where j != i && !dropIndices.contains(j) {
+                let b = result[j]
+                let bKey = compactKeys[j]
+                // Check same visual line height (vertical overlap >= 60% of shorter box)
+                let yInter = min(a.bounds.maxY, b.bounds.maxY) - max(a.bounds.minY, b.bounds.minY)
+                let minH = max(1.0, min(a.bounds.height, b.bounds.height))
+                guard yInter >= minH * 0.60 else { continue }
+
+                // Check horizontal overlap >= 45% of narrower box's width (prevents dropping adjacent non-overlapping tokens)
+                let xInter = min(a.bounds.maxX, b.bounds.maxX) - max(a.bounds.minX, b.bounds.minX)
+                let bW = max(1.0, b.bounds.width)
+                guard xInter >= bW * 0.45 else { continue }
+
+                // Drop tiny punctuation-only ghost fragments (e.g. ":" overlapping a 2-line selection)
+                if bKey.isEmpty || bKey.allSatisfy({ !$0.isLetter && !$0.isNumber }) {
+                    if a.bounds.width > b.bounds.width || aKey.count > bKey.count {
+                        dropIndices.insert(j)
+                        continue
+                    }
+                }
+
+                // Exact same compact text at overlapping X/Y (e.g. overhanging drop-shadow "to" vs "to")
+                if aKey == bKey {
+                    let aWins = (a.bounds.width < b.bounds.width) || (a.bounds.width == b.bounds.width && i < j)
+                    if aWins {
+                        dropIndices.insert(j)
+                    }
+                    continue
+                }
+
+                // Narrower ghost selection whose text is a prefix/substring of the wider line at the same X span
+                // (also handles slightly stuttered left-edge knockout ghosts like "en e" over "enforced")
+                let aIsWider = a.bounds.width >= b.bounds.width * 1.15 && aKey.count > bKey.count
+                if aIsWider && !bKey.isEmpty {
+                    let nearLeftEdge = abs(b.bounds.minX - a.bounds.minX) <= 28.0
+                    let nearRightEdge = abs(b.bounds.maxX - a.bounds.maxX) <= 28.0
+                    let fullyInsideX = xInter >= bW * 0.70
+                    let isShortLeftGhost = nearLeftEdge && fullyInsideX && b.bounds.width <= 24.0
+                        && bKey.count <= 6 && aKey.hasPrefix(String(bKey.prefix(min(2, bKey.count))))
+                    if (nearLeftEdge && aKey.hasPrefix(bKey))
+                        || (nearRightEdge && aKey.hasSuffix(bKey))
+                        || (fullyInsideX && aKey.contains(bKey))
+                        || isShortLeftGhost {
+                        dropIndices.insert(j)
+                    }
+                }
+            }
+        }
+
+        if dropIndices.isEmpty { return result }
+        return result.enumerated().compactMap { dropIndices.contains($0.offset) ? nil : $0.element }
     }
 
     private func isMarginFolioCandidate(_ line: PDFVisualLine, pageBounds: CGRect) -> Bool {
@@ -1152,20 +1361,29 @@ final class FlipsterImportService: NSObject, ObservableObject {
         return nil
     }
 
-    /// Scans page margins across the whole PDF to map printed page numbers directly to 0-based PDF page indices.
+    /// Scans page margins across the whole PDF to map printed page numbers directly to 0-based PDF page indices
+    /// AND automatically learn recurring running headers/footers (e.g. "NATIONAL REVIEW / FEBRUARY 2027",
+    /// "NATIONALREVIEW.COM", "Dispatches", "Culture & Critics") for any magazine.
     private func buildPrintedPageMap(_ pdf: PDFDocument) -> PrintedPageMap {
         let maxPlausible = pdf.pageCount + 25
         var observed: [(pdfIdx: Int, folio: Int)] = []
         var pagesWithFolio: Set<Int> = []
+        var marginTextPageCounts: [String: Int] = [:]
 
         for p in 1..<pdf.pageCount {
             guard let page = pdf.page(at: p) else { continue }
             let bounds = page.bounds(for: .mediaBox)
             let lines = extractVisualLines(from: page)
             var candidates: [Int] = []
+            var seenKeysOnPage: Set<String> = []
             for line in lines where isMarginFolioCandidate(line, pageBounds: bounds) {
                 if let num = extractFolioNumber(from: line, maxPage: maxPlausible), abs(p - num) <= 20 {
                     candidates.append(num)
+                }
+                let mKey = Self.normalizedRunningMarginKey(line.text)
+                if mKey.count >= 5 && mKey.count <= 70 && !seenKeysOnPage.contains(mKey) {
+                    seenKeysOnPage.insert(mKey)
+                    marginTextPageCounts[mKey, default: 0] += 1
                 }
             }
             if let best = candidates.min(by: { abs(p - $0) < abs(p - $1) }) {
@@ -1173,6 +1391,8 @@ final class FlipsterImportService: NSObject, ObservableObject {
                 pagesWithFolio.insert(p)
             }
         }
+
+        let learnedHeaders = Set(marginTextPageCounts.filter { $0.value >= 3 }.keys)
 
         var offsetVotes: [Int: Int] = [:]
         for (idx, item) in observed.enumerated() {
@@ -1192,11 +1412,16 @@ final class FlipsterImportService: NSObject, ObservableObject {
         return PrintedPageMap(
             consensusOffset: consensus,
             exactPrintedToPDF: exactMap,
-            pagesWithFolio: pagesWithFolio
+            pagesWithFolio: pagesWithFolio,
+            learnedRunningHeaders: learnedHeaders
         )
     }
 
-    private func extractArticlesFromPrintedTOC(_ pdf: PDFDocument, pageMap initialPageMap: PrintedPageMap) -> [ExtractedPDFPiece] {
+    private func extractArticlesFromPrintedTOC(
+        _ pdf: PDFDocument,
+        pageMap initialPageMap: PrintedPageMap,
+        magazineSlug: String
+    ) async -> [ExtractedPDFPiece] {
         let maxPage = pdf.pageCount + 12
         let scanLimit = min(pdf.pageCount - 1, 14)
         guard scanLimit >= 1 else { return [] }
@@ -1225,7 +1450,7 @@ final class FlipsterImportService: NSObject, ObservableObject {
             let tabular = extractTabularTOC(from: lines, on: page, pageBounds: bounds, maxPage: maxPage)
             let cards = extractCardTOC(from: lines, pageBounds: bounds, maxPage: maxPage)
 
-            let best = scoreEntries(cards) > scoreEntries(tabular) ? cards : tabular
+            let best = scoreEntries(cards) >= scoreEntries(tabular) ? cards : tabular
             let totalScore = scoreEntries(best) + (hasHeader ? 25 : 0)
             if best.count >= 3 || (hasHeader && best.count >= 2) {
                 pageResults.append(
@@ -1260,20 +1485,33 @@ final class FlipsterImportService: NSObject, ObservableObject {
             }
         }
 
-        // Deduplicate by printedPage (prefer entry with author) and sort ascending
-        var byPage: [Int: TOCEntry] = [:]
+        // Deduplicate by (printedPage, shortNormalizedTitle) while dropping non-article front-matter like "Contributors"
+        var deduped: [TOCEntry] = []
         for pr in bestSpread {
             for e in pr.entries {
-                if let existing = byPage[e.printedPage] {
-                    if existing.author.isEmpty && !e.author.isEmpty {
-                        byPage[e.printedPage] = e
+                let lowerTitle = e.title.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+                if ["contributors", "masthead", "contents", "table of contents"].contains(lowerTitle) {
+                    continue
+                }
+                let titlePrefix = String(Self.compactComparisonKey(e.title).prefix(18))
+                if let existingIdx = deduped.firstIndex(where: {
+                    $0.printedPage == e.printedPage
+                        && (String(Self.compactComparisonKey($0.title).prefix(18)) == titlePrefix
+                            || $0.title.lowercased().contains(lowerTitle)
+                            || lowerTitle.contains($0.title.lowercased()))
+                }) {
+                    if deduped[existingIdx].author.isEmpty && !e.author.isEmpty {
+                        deduped[existingIdx] = e
                     }
                 } else {
-                    byPage[e.printedPage] = e
+                    deduped.append(e)
                 }
             }
         }
-        let sorted = byPage.values.sorted { $0.printedPage < $1.printedPage }
+        let sorted = deduped.sorted { a, b in
+            if a.printedPage != b.printedPage { return a.printedPage < b.printedPage }
+            return a.title < b.title
+        }
         guard sorted.count >= 3 else { return [] }
 
         // Use margin-folio PrintedPageMap when available; fall back to title-keyword voting if a PDF lacks folios
@@ -1309,21 +1547,22 @@ final class FlipsterImportService: NSObject, ObservableObject {
             let endIdx: Int
             if entry.isInsetPoem {
                 endIdx = startIdx
-            } else if let nextNonPoem = sorted[(i + 1)...].first(where: { !$0.isInsetPoem }) {
+            } else if let nextNonPoem = sorted[(i + 1)...].first(where: { !$0.isInsetPoem && $0.printedPage > entry.printedPage }) {
                 let nextStartIdx = pageMap.pdfIndex(forPrintedPage: nextNonPoem.printedPage, pageCount: pdf.pageCount)
                 endIdx = max(startIdx, min(pdf.pageCount - 1, nextStartIdx - 1, startIdx + 28))
             } else {
                 endIdx = max(startIdx, min(pdf.pageCount - 1, startIdx + 12))
             }
 
-            let structured = extractStructuredArticleText(
+            let structured = await extractStructuredArticleText(
                 in: pdf,
                 fromPage: startIdx,
                 throughPage: endIdx,
-                pageMap: pageMap
+                pageMap: pageMap,
+                magazineSlug: magazineSlug
             )
             // Keep articles & poems with meaningful readable text (skip single-panel comics / blank spreads)
-            if structured.count >= 250 {
+            if PDFInlineFigureMarker.stripMarkers(from: structured).count >= 250 {
                 pieces.append(
                     ExtractedPDFPiece(
                         title: entry.title,
@@ -1357,10 +1596,95 @@ final class FlipsterImportService: NSObject, ObservableObject {
         return false
     }
 
+    /// Splits lines into vertical columns separated by empty horizontal gutters (`>= 8pt`),
+    /// ignoring full-width fine-print footers/mastheads so centered titles & inline numbers stay in their true column.
+    private func clusterLinesIntoVerticalGutterColumns(_ lines: [PDFVisualLine], pageBounds: CGRect) -> [[PDFVisualLine]] {
+        let nonFooter = lines.filter { l in
+            !(l.bounds.width > pageBounds.width * 0.62 && l.fontSize <= 7.5)
+        }
+        guard !nonFooter.isEmpty else { return [] }
+
+        // Group lines whose horizontal intervals [minX, maxX] overlap (with a small 2pt tolerance,
+        // leaving any >= 8pt column gutter cleanly separated).
+        struct XSpanGroup {
+            var minX: CGFloat
+            var maxX: CGFloat
+            var lines: [PDFVisualLine]
+        }
+
+        let sorted = nonFooter.sorted { $0.bounds.minX < $1.bounds.minX }
+        var groups: [XSpanGroup] = []
+        for l in sorted {
+            // Skip massive page-spanning headers like "CONTENTS" from bridging separate columns
+            if l.bounds.width > pageBounds.width * 0.58 { continue }
+            var mergedIdx: Int?
+            for idx in groups.indices {
+                let overlaps = l.bounds.minX <= groups[idx].maxX + 3.0 && l.bounds.maxX >= groups[idx].minX - 3.0
+                if overlaps {
+                    mergedIdx = idx
+                    break
+                }
+            }
+            if let idx = mergedIdx {
+                groups[idx].minX = min(groups[idx].minX, l.bounds.minX)
+                groups[idx].maxX = max(groups[idx].maxX, l.bounds.maxX)
+                groups[idx].lines.append(l)
+            } else {
+                groups.append(XSpanGroup(minX: l.bounds.minX, maxX: l.bounds.maxX, lines: [l]))
+            }
+        }
+
+        // Second merge pass in case a wide line bridged two earlier fragments inside the same column
+        var consolidated: [XSpanGroup] = []
+        for g in groups.sorted(by: { $0.minX < $1.minX }) {
+            if let lastIdx = consolidated.indices.last,
+               g.minX <= consolidated[lastIdx].maxX + 3.0 {
+                consolidated[lastIdx].maxX = max(consolidated[lastIdx].maxX, g.maxX)
+                consolidated[lastIdx].lines.append(contentsOf: g.lines)
+            } else {
+                consolidated.append(g)
+            }
+        }
+        return consolidated.map(\.lines)
+    }
+
+    private static func leadingInlineTOCPage(in text: String, maxPage: Int) -> (page: Int, remainder: String)? {
+        guard let m = regexGroups(in: text, pattern: #"^(\d{1,3})\s+([A-Za-z“"‘'].+)$"#),
+              let p = Int(m[0]), p >= 2, p <= maxPage else {
+            return nil
+        }
+        let rem = m[1].trimmingCharacters(in: .whitespacesAndNewlines)
+        let remLower = rem.lowercased()
+        // Reject street addresses / years / metrics ("19 West 44th Street", "12 issues", "30 day")
+        let blockedStarts = ["west ", "east ", "north ", "south ", "issues", "pp.", "percent", "million", "billion", "years", "months", "days", "day "]
+        if blockedStarts.contains(where: { remLower.hasPrefix($0) }) { return nil }
+        guard rem.count >= 2 && !isDateOrBoilerplateLine(rem) else { return nil }
+        return (p, rem)
+    }
+
     /// Extractor 1: Horizontal row / tabular / dot-leader TOCs (The New Yorker, NYRB, LRB, Paris Review, Economist, etc.).
     private func extractTabularTOC(from lines: [PDFVisualLine], on page: PDFPage, pageBounds: CGRect, maxPage: Int) -> [TOCEntry] {
         let bodyLines = lines.filter { !isMarginFolioCandidate($0, pageBounds: pageBounds) }
         guard !bodyLines.isEmpty else { return [] }
+
+        // Guard: if this page has 2+ distinct vertical columns that EACH have >= 3 numbered TOC entries
+        // (and no dot-leader table), it's a multi-column vertical TOC (like National Review)—never mash columns horizontally!
+        let hasDotLeadersOnPage = bodyLines.contains {
+            $0.text.contains(". . .") || $0.text.contains("...") || $0.text.contains("···")
+        }
+        if !hasDotLeadersOnPage {
+            let gutterCols = clusterLinesIntoVerticalGutterColumns(bodyLines, pageBounds: pageBounds)
+            let colsWithPageStarts = gutterCols.filter { col in
+                let hits = col.filter {
+                    (Int($0.text).map { $0 >= 2 && $0 <= maxPage } ?? false)
+                        || (Self.leadingInlineTOCPage(in: $0.text, maxPage: maxPage) != nil)
+                }.count
+                return hits >= 3
+            }.count
+            if colsWithPageStarts >= 2 {
+                return []
+            }
+        }
 
         // Isolate right-margin sidebar ads (e.g. a narrow ad column at x > 74% of page with no page numbers)
         let sidebarX = pageBounds.minX + pageBounds.width * 0.74
@@ -1572,9 +1896,14 @@ final class FlipsterImportService: NSObject, ObservableObject {
         return entries
     }
 
-    /// Extractor 2: Multi-column vertical card & horizontal callout TOCs (The Atlantic, Wired, NatGeo, etc.).
+    /// Extractor 2: Multi-column vertical card & horizontal callout TOCs (The Atlantic, National Review, Wired, NatGeo, etc.).
+    /// Supports both standalone page-number headers (`31` above title) and inline leading page numbers
+    /// (`12 SIZING UP THE 119TH CONGRESS`, `50 ATHWART  James Lileks`, `51 BEFORE THE GULAG`).
     private func extractCardTOC(from lines: [PDFVisualLine], pageBounds: CGRect, maxPage: Int) -> [TOCEntry] {
-        let bodyLines = lines.filter { !isMarginFolioCandidate($0, pageBounds: pageBounds) }
+        let bodyLines = lines.filter {
+            !isMarginFolioCandidate($0, pageBounds: pageBounds)
+                && !($0.bounds.width > pageBounds.width * 0.62 && $0.fontSize <= 7.5)
+        }
         guard !bodyLines.isEmpty else { return [] }
 
         // Drop composite duplicate bounding boxes where PDFKit merged a giant display page number with its neighboring title
@@ -1582,29 +1911,47 @@ final class FlipsterImportService: NSObject, ObservableObject {
             !(line.bounds.height > 60 && line.bounds.width > 160 && line.text.first?.isNumber == true)
         }
 
-        let sortedX = cleanLines.sorted { $0.bounds.minX < $1.bounds.minX }
-        let colThreshold = max(32.0, pageBounds.width * 0.09)
-        var columns: [[PDFVisualLine]] = []
-        for line in sortedX {
-            var placed = false
-            for i in 0..<columns.count {
-                let colMinX = columns[i].map(\.bounds.minX).min() ?? 0
-                if abs(line.bounds.minX - colMinX) < colThreshold {
-                    columns[i].append(line)
-                    placed = true
-                    break
+        // Cluster by true vertical X-gutters first; fall back to minX clustering when a page has wide overlapping banners
+        let gutterColumns = clusterLinesIntoVerticalGutterColumns(cleanLines, pageBounds: pageBounds)
+        let columns: [[PDFVisualLine]]
+        if gutterColumns.count >= 2 {
+            columns = gutterColumns
+        } else {
+            let sortedX = cleanLines.sorted { $0.bounds.minX < $1.bounds.minX }
+            let colThreshold = max(32.0, pageBounds.width * 0.09)
+            var fallbackCols: [[PDFVisualLine]] = []
+            for line in sortedX {
+                var placed = false
+                for i in 0..<fallbackCols.count {
+                    let colMinX = fallbackCols[i].map(\.bounds.minX).min() ?? 0
+                    if abs(line.bounds.minX - colMinX) < colThreshold {
+                        fallbackCols[i].append(line)
+                        placed = true
+                        break
+                    }
                 }
+                if !placed { fallbackCols.append([line]) }
             }
-            if !placed { columns.append([line]) }
+            columns = fallbackCols
         }
 
-        func parseCardLines(_ cardLines: [PDFVisualLine]) -> (title: String, author: String, isPoem: Bool)? {
+        func splitCompactDeptTitleAndAuthor(_ raw: String) -> (title: String, author: String) {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            // Case 1: ALL-CAPS department title followed by Mixed-Case Author ("ATHWART  James Lileks", "THE LONG VIEW  Rob Long")
+            if let m = Self.regexGroups(in: trimmed, pattern: #"^([A-Z0-9][A-Z0-9 &.’'-]{2,36}?)\s+([A-Z][a-z]+(?:\s+[A-Z]\.?)?(?:\s+[A-Z][a-zA-Z’'-]+){1,3})$"#),
+               Self.looksLikePersonName(m[1]) {
+                return (cleanTOCTitle(m[0]), m[1].trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+            return (cleanTOCTitle(trimmed), "")
+        }
+
+        func parseCardLines(_ cardLines: [PDFVisualLine], startedWithInlinePage: Bool = false) -> (title: String, author: String, isPoem: Bool)? {
             guard !cardLines.isEmpty else { return nil }
             var author = ""
             var isPoem = false
             var nonByline: [PDFVisualLine] = []
 
-            for l in cardLines {
+            for (idx, l) in cardLines.enumerated() {
                 if let m = Self.regexGroups(
                     in: l.text,
                     pattern: #"^(a\s+poem\s+by|by|photographs?\s+by|reported\s+by|interview\s+by)\s+(.+)$"#,
@@ -1614,6 +1961,22 @@ final class FlipsterImportService: NSObject, ObservableObject {
                     if author.isEmpty { author = m[1].trimmingCharacters(in: .whitespacesAndNewlines) }
                     continue
                 }
+                // "<Reviewer> reviews <Book>" or "<Author> on <Topic>" (e.g. National Review Books, Arts & Manners)
+                if idx >= 1, author.isEmpty,
+                   let m = Self.regexGroups(in: l.text, pattern: #"^([A-Z][A-Za-z.\-’'\s]{3,40}?)\s+(?:reviews|on)\b"#),
+                   Self.looksLikePersonName(m[0]) {
+                    author = m[0].trimmingCharacters(in: .whitespacesAndNewlines)
+                    continue
+                }
+                // Split across two lines: "<Author Name>" followed immediately by "reviews ..." / "on ..."
+                if idx >= 1, idx + 1 < cardLines.count, author.isEmpty,
+                   Self.looksLikePersonName(l.text) {
+                    let nextLower = cardLines[idx + 1].text.lowercased()
+                    if nextLower.hasPrefix("reviews ") || nextLower.hasPrefix("on ") {
+                        author = l.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        continue
+                    }
+                }
                 if Self.isDateOrBoilerplateLine(l.text) { continue }
                 nonByline.append(l)
             }
@@ -1622,20 +1985,39 @@ final class FlipsterImportService: NSObject, ObservableObject {
             let sizes = nonByline.map(\.fontSize).sorted()
             let medSize = sizes[sizes.count / 2]
 
-            // Skip small ALL-CAPS department kickers (e.g. COVER STORY, POLITICS, BOOKS, OMNIVORE)
-            let contentLines = nonByline.filter { l in
-                let hasLetters = l.text.unicodeScalars.contains { CharacterSet.letters.contains($0) }
-                let isSmallAllCaps = hasLetters
-                    && l.text == l.text.uppercased()
-                    && l.fontSize <= medSize * 0.82
-                    && l.text.count <= 34
-                return !isSmallAllCaps
+            // Skip small ALL-CAPS department kickers ONLY when card did not start with an inline ALL-CAPS title
+            let contentLines: [PDFVisualLine]
+            if startedWithInlinePage {
+                contentLines = nonByline
+            } else {
+                contentLines = nonByline.filter { l in
+                    let hasLetters = l.text.unicodeScalars.contains { CharacterSet.letters.contains($0) }
+                    let isSmallAllCaps = hasLetters
+                        && l.text == l.text.uppercased()
+                        && l.fontSize <= medSize * 0.82
+                        && l.text.count <= 34
+                    return !isSmallAllCaps
+                }
             }
             guard !contentLines.isEmpty else { return nil }
 
-            // Collect contiguous leading bold lines as multi-line title, or fall back to leading prominent lines
+            func isAllCapsLine(_ text: String) -> Bool {
+                let hasLetters = text.unicodeScalars.contains { CharacterSet.letters.contains($0) }
+                return hasLetters && text == text.uppercased()
+            }
+
             var titleLines: [String] = []
-            if let firstBoldIdx = contentLines.firstIndex(where: { $0.isBold && !$0.isItalic }) {
+            if startedWithInlinePage && isAllCapsLine(contentLines[0].text) {
+                // Inline ALL-CAPS multi-line title (e.g. "SIZING UP THE" + "119TH CONGRESS", "HOW JAMES BROWN" + "MADE IT FUNKY")
+                titleLines.append(contentLines[0].text)
+                for l in contentLines.dropFirst() {
+                    if isAllCapsLine(l.text) && titleLines.count < 3 {
+                        titleLines.append(l.text)
+                    } else {
+                        break
+                    }
+                }
+            } else if let firstBoldIdx = contentLines.firstIndex(where: { $0.isBold && !$0.isItalic }) {
                 let boldSize = contentLines[firstBoldIdx].fontSize
                 for l in contentLines[firstBoldIdx...] {
                     if l.isBold && !l.isItalic && abs(l.fontSize - boldSize) <= 1.5 {
@@ -1648,7 +2030,10 @@ final class FlipsterImportService: NSObject, ObservableObject {
                 let first = contentLines[0]
                 titleLines.append(first.text)
                 for l in contentLines.dropFirst() {
-                    if abs(l.fontSize - first.fontSize) <= 1.2 && l.isItalic == first.isItalic && titleLines.count < 3 {
+                    if abs(l.fontSize - first.fontSize) <= 1.2
+                        && l.isItalic == first.isItalic
+                        && isAllCapsLine(l.text) == isAllCapsLine(first.text)
+                        && titleLines.count < 3 {
                         titleLines.append(l.text)
                     } else {
                         break
@@ -1662,30 +2047,58 @@ final class FlipsterImportService: NSObject, ObservableObject {
                 if acc.isEmpty { return r }
                 return acc.hasSuffix("-") ? (acc + r) : (acc + " " + r)
             }
-            let title = cleanTOCTitle(joined)
-            guard title.count >= 3 && title.count <= 130 && !Self.isDateOrBoilerplateLine(title) else { return nil }
-            return (title, author, isPoem)
+            var finalTitle = cleanTOCTitle(joined)
+            var finalAuthor = author
+            if finalAuthor.isEmpty && startedWithInlinePage && titleLines.count == 1 {
+                let split = splitCompactDeptTitleAndAuthor(joined)
+                finalTitle = split.title
+                finalAuthor = split.author
+            }
+            if finalTitle.lowercased() == "poetry" || finalTitle.lowercased() == "poem" {
+                isPoem = true
+            }
+            guard finalTitle.count >= 3 && finalTitle.count <= 130 && !Self.isDateOrBoilerplateLine(finalTitle) else { return nil }
+            return (finalTitle, finalAuthor, isPoem)
         }
 
         var entries: [TOCEntry] = []
-        for var col in columns {
-            col.sort { $0.bounds.maxY > $1.bounds.maxY }
+        for rawCol in columns {
+            // Merge same-Y horizontal fragments inside the SAME column (e.g. "11 THE LONG VIEW" + "Rob Long")
+            let ySorted = rawCol.sorted { a, b in
+                if abs(a.bounds.midY - b.bounds.midY) > 3.5 { return a.bounds.maxY > b.bounds.maxY }
+                return a.bounds.minX < b.bounds.minX
+            }
+            var col: [PDFVisualLine] = []
+            for item in ySorted {
+                if var prev = col.last,
+                   abs(prev.bounds.midY - item.bounds.midY) <= 3.5,
+                   Int(prev.text) == nil, Int(item.text) == nil {
+                    prev.text = prev.text + "  " + item.text
+                    prev.bounds = prev.bounds.union(item.bounds)
+                    col[col.count - 1] = prev
+                } else {
+                    col.append(item)
+                }
+            }
 
             var i = 0
             while i < col.count {
                 let line = col[i]
+
+                // Case A: Standalone page number above a card (e.g. The Atlantic, National Review FEATURES)
                 if let pageNum = Int(line.text), pageNum >= 2, pageNum <= maxPage {
                     var cardLines: [PDFVisualLine] = []
                     var j = i + 1
                     var prevY = line.bounds.minY
                     while j < col.count {
                         let cand = col[j]
-                        if Int(cand.text) != nil { break }
+                        if Int(cand.text) != nil || Self.leadingInlineTOCPage(in: cand.text, maxPage: maxPage) != nil { break }
                         let vGap = prevY - cand.bounds.maxY
                         if vGap > 34.0 { break }
-                        // Stop at a small italic section header sitting directly above the next page number
-                        if cand.isItalic && cand.fontSize <= 8.5,
-                           j + 1 < col.count, Int(col[j + 1].text) != nil {
+                        // Stop at a small section header sitting directly above the next page number
+                        if (cand.isItalic && cand.fontSize <= 8.5 || (cand.text == cand.text.uppercased() && cand.text.count <= 32)),
+                           j + 1 < col.count,
+                           (Int(col[j + 1].text) != nil || Self.leadingInlineTOCPage(in: col[j + 1].text, maxPage: maxPage) != nil) {
                             break
                         }
                         cardLines.append(cand)
@@ -1693,7 +2106,7 @@ final class FlipsterImportService: NSObject, ObservableObject {
                         j += 1
                     }
 
-                    if let parsed = parseCardLines(cardLines) {
+                    if let parsed = parseCardLines(cardLines, startedWithInlinePage: false) {
                         entries.append(TOCEntry(printedPage: pageNum, title: parsed.title, author: parsed.author, isInsetPoem: parsed.isPoem))
                         i = j
                         continue
@@ -1706,10 +2119,44 @@ final class FlipsterImportService: NSObject, ObservableObject {
                                 && cand.bounds.midY >= line.bounds.minY - 12
                                 && Int(cand.text) == nil
                         }.sorted { $0.bounds.maxY > $1.bounds.maxY }
-                        if let parsed = parseCardLines(rightBand) {
+                        if let parsed = parseCardLines(rightBand, startedWithInlinePage: false) {
                             entries.append(TOCEntry(printedPage: pageNum, title: parsed.title, author: parsed.author, isInsetPoem: parsed.isPoem))
                         }
                     }
+                } else if let inline = Self.leadingInlineTOCPage(in: line.text, maxPage: maxPage) {
+                    // Case B: Inline leading page number ("12 SIZING UP THE", "50 ATHWART  James Lileks", "51 BEFORE THE GULAG")
+                    var firstCopy = line
+                    firstCopy.text = inline.remainder
+                    var cardLines: [PDFVisualLine] = [firstCopy]
+                    var j = i + 1
+                    var prevY = line.bounds.minY
+                    while j < col.count {
+                        let cand = col[j]
+                        if Int(cand.text) != nil || Self.leadingInlineTOCPage(in: cand.text, maxPage: maxPage) != nil { break }
+                        let vGap = prevY - cand.bounds.maxY
+                        if vGap > 18.0 { break }
+                        // Stop at a standalone section kicker directly above the next page number ("ARTICLES", "DEPARTMENTS & COLUMNS")
+                        let isAllCapsHeader = cand.text == cand.text.uppercased() && cand.text.count <= 32
+                        if isAllCapsHeader, j + 1 < col.count,
+                           (Int(col[j + 1].text) != nil || Self.leadingInlineTOCPage(in: col[j + 1].text, maxPage: maxPage) != nil) {
+                            break
+                        }
+                        cardLines.append(cand)
+                        prevY = cand.bounds.minY
+                        j += 1
+                    }
+
+                    if cardLines.count == 1 {
+                        let split = splitCompactDeptTitleAndAuthor(inline.remainder)
+                        if split.title.count >= 3 && !Self.isDateOrBoilerplateLine(split.title) {
+                            let isPoem = split.title.lowercased() == "poetry" || split.title.lowercased() == "poem"
+                            entries.append(TOCEntry(printedPage: inline.page, title: split.title, author: split.author, isInsetPoem: isPoem))
+                        }
+                    } else if let parsed = parseCardLines(cardLines, startedWithInlinePage: true) {
+                        entries.append(TOCEntry(printedPage: inline.page, title: parsed.title, author: parsed.author, isInsetPoem: parsed.isPoem))
+                    }
+                    i = j
+                    continue
                 }
                 i += 1
             }
@@ -1774,9 +2221,32 @@ final class FlipsterImportService: NSObject, ObservableObject {
     }
 
     private func cleanTOCTitle(_ raw: String) -> String {
-        var t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if t == t.uppercased() && t.count > 6 {
-            t = t.capitalized
+        var t = raw
+            .replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        // Fix possessive apostrophe kerning in TOC titles too ("The Leopard ’s Long Shadow" -> "The Leopard’s Long Shadow")
+        t = t.replacingOccurrences(
+            of: #"([A-Za-z]{2,})\s+([’'](?:s|t|re|ll|ve|d|m))\b"#,
+            with: "$1$2",
+            options: .regularExpression
+        )
+        if t == t.uppercased() && t.count >= 4 {
+            let minorWords: Set<String> = ["a", "an", "and", "as", "at", "but", "by", "for", "from", "in", "nor", "of", "on", "or", "the", "to", "with"]
+            let acronyms: Set<String> = ["CEO", "US", "USA", "UK", "EU", "UN", "AI", "FBI", "CIA", "GOP", "NYC", "DC", "NYT", "NR", "NYRB", "TV", "II", "III", "IV"]
+            let words = t.split(separator: " ").map(String.init)
+            t = words.enumerated().map { idx, w in
+                let core = w.trimmingCharacters(in: .punctuationCharacters)
+                if acronyms.contains(core) { return w }
+                // Ordinals like "119TH" -> "119th"
+                if core.range(of: #"^\d+(?:ST|ND|RD|TH)$"#, options: .regularExpression) != nil {
+                    return w.lowercased()
+                }
+                let lower = w.lowercased()
+                if idx > 0 && idx < words.count - 1 && minorWords.contains(lower) {
+                    return lower
+                }
+                return w.capitalized
+            }.joined(separator: " ")
         }
         return t
     }
@@ -1831,26 +2301,37 @@ final class FlipsterImportService: NSObject, ObservableObject {
         var text: String
         var bounds: CGRect
         var fontSize: CGFloat
+        var fontName: String = ""
         var isBold: Bool
         var isItalic: Bool
         var overprintCount: Int = 1
     }
 
-    /// Uses PDFKit's line geometry (`selectionsByLine`) and font metrics (`attributedString`) to:
-    /// 1. Deduplicate faux-bold/overprint lines and strip running magazine folios, ads, and classifieds
-    /// 2. Order multi-column magazine text cleanly left-to-right, top-to-bottom
-    /// 3. Detect real indented paragraphs, vertical gaps, subsection headers, and author sign-offs
-    /// 4. Separate captions/credits out of body sentences and rejoin hyphenated line wraps cleanly
+    private struct PositionedParagraph {
+        var text: String
+        var anchorY: CGFloat
+        var isHeading: Bool = false
+    }
+
+    /// Uses PDFKit's line geometry (`selectionsByLine`), `CGPDFPageLayoutScanner` image/box maps,
+    /// and `PDFTextPolishService` (Tier 1 dictionary + Tier 2 surgical FoundationModels) to:
+    /// 1. Deduplicate faux-bold/knockout overprints and strip learned running headers/footers & partial-page ads
+    /// 2. Crop actual magazine photos/illustrations and match adjacent captions out of the body stream
+    /// 3. Order multi-column text using X-interval clustering (keeping drop-cap wraps in their true column)
+    /// 4. Re-attach split drop caps, stitch sentences across breaks, insert figures cleanly between paragraphs,
+    ///    and polish typography/ligatures/pull-quotes.
     private func extractStructuredArticleText(
         in pdf: PDFDocument,
         fromPage start: Int,
         throughPage end: Int,
-        pageMap: PrintedPageMap? = nil
-    ) -> String {
+        pageMap: PrintedPageMap? = nil,
+        magazineSlug: String = "magazine"
+    ) async -> String {
         guard start <= end else { return "" }
 
-        var pageLineSets: [(pageBounds: CGRect, lines: [PDFVisualLine])] = []
+        var pageLineSets: [(pageIndex: Int, page: PDFPage, pageBounds: CGRect, lines: [PDFVisualLine])] = []
         var fontSizeHistogram: [Int: Int] = [:]
+        var fontFamilyHistogram: [String: Int] = [:]
 
         for p in start...end {
             guard let page = pdf.page(at: p) else { continue }
@@ -1863,68 +2344,164 @@ final class FlipsterImportService: NSObject, ObservableObject {
             var visualLines: [PDFVisualLine] = []
 
             for line in extracted {
-                // Skip running headers, page folios, and isolated page numbers in top/bottom margins
-                if isMarginFolio(line, pageBounds: mediaBounds) {
+                // Skip running headers, page folios, learned magazine headers/URLs, and isolated page numbers
+                if isMarginFolio(line, pageBounds: mediaBounds, learnedHeaders: pageMap?.learnedRunningHeaders ?? []) {
                     continue
                 }
                 visualLines.append(line)
 
-                // Accumulate character-weighted font size histogram (rounded to 0.5pt buckets)
+                // Accumulate character-weighted font size & family histograms
                 if line.text.count >= 20 {
                     let bucket = Int((line.fontSize * 2.0).rounded())
                     fontSizeHistogram[bucket, default: 0] += line.text.count
+                    let fam = PDFLayoutEngine.normalizedFontFamily(line.fontName)
+                    if !fam.isEmpty {
+                        fontFamilyHistogram[fam, default: 0] += line.text.count
+                    }
                 }
             }
 
-            if !visualLines.isEmpty {
-                pageLineSets.append((mediaBounds, visualLines))
+            // Keep full-page editorial photo spreads (which have a printed page folio even if no body text!)
+            // so their images stitch seamlessly with adjacent facing pages (e.g. Patrick Braxton p. 74-75).
+            if !visualLines.isEmpty || (pageMap?.pagesWithFolio.contains(p) == true) {
+                pageLineSets.append((p, page, mediaBounds, visualLines))
             }
         }
 
         guard !pageLineSets.isEmpty else { return "" }
 
-        // Dominant body font size across the article (typically ~9.5-10.5pt in magazines)
         let modalBucket = fontSizeHistogram.max(by: { $0.value < $1.value })?.key ?? 20
         let bodyFontSize = CGFloat(modalBucket) / 2.0
+        let dominantBodyFontFamily = fontFamilyHistogram.max(by: { $0.value < $1.value })?.key ?? ""
 
         var allParagraphs: [String] = []
+        var allFigureCandidates: [PDFLayoutEngine.FigureCandidate] = []
+        var pageParaMap: [Int: (startParaIdx: Int, entries: [(globalIndex: Int, anchorY: CGFloat, isHeading: Bool)])] = [:]
 
-        for (pageBounds, lines) in pageLineSets {
-            let pageParagraphs = buildParagraphs(from: lines, pageBounds: pageBounds, bodyFontSize: bodyFontSize)
+        for (pageIndex, page, pageBounds, rawLines) in pageLineSets {
+            // 1. Scan CGPDF image XObjects, trim text-column overlap, and match full multi-line captions
+            //    so captions NEVER splice mid-sentence.
+            let descriptors = rawLines.enumerated().map { idx, l in
+                PDFLayoutEngine.LineDescriptor(
+                    index: idx,
+                    text: l.text,
+                    bounds: l.bounds,
+                    fontSize: l.fontSize,
+                    fontName: l.fontName,
+                    isBold: l.isBold,
+                    isItalic: l.isItalic
+                )
+            }
+            let scanResult = PDFLayoutEngine.scanPageFigureCandidates(
+                from: page,
+                pageIndex: pageIndex,
+                lines: descriptors,
+                bodyFontSize: bodyFontSize,
+                dominantBodyFontFamily: dominantBodyFontFamily,
+                pageBounds: pageBounds
+            )
+            allFigureCandidates.append(contentsOf: scanResult.candidates)
 
-            // If the first paragraph on a continuation page is a lowercase continuation of the previous
-            // page's last paragraph (sentence split across page turn), stitch them seamlessly!
+            // Filter out lines consumed by matched figure captions
+            let proseLines = rawLines.enumerated().compactMap { idx, l -> PDFVisualLine? in
+                scanResult.consumedLineIndices.contains(idx) ? nil : l
+            }
+
+            let pageParagraphs = buildParagraphs(
+                from: proseLines,
+                page: page,
+                pageBounds: pageBounds,
+                bodyFontSize: bodyFontSize,
+                dominantBodyFontFamily: dominantBodyFontFamily
+            )
+
+            let startParaIdx = allParagraphs.count
+            var pageParaIndicesWithY: [(globalIndex: Int, anchorY: CGFloat, isHeading: Bool)] = []
+
             for (idx, para) in pageParagraphs.enumerated() {
                 if idx == 0,
                    let prevLast = allParagraphs.last,
-                   shouldStitchAcrossPageBreak(previous: prevLast, next: para) {
-                    allParagraphs[allParagraphs.count - 1] = joinWrappedLines(prevLast, para)
+                   !PDFInlineFigureMarker.isFigureBlock(prevLast),
+                   shouldStitchAcrossPageBreak(previous: prevLast, next: para.text) {
+                    allParagraphs[allParagraphs.count - 1] = joinWrappedLines(prevLast, para.text)
+                    pageParaIndicesWithY.append((allParagraphs.count - 1, para.anchorY, para.isHeading))
                 } else {
-                    allParagraphs.append(para)
+                    allParagraphs.append(para.text)
+                    pageParaIndicesWithY.append((allParagraphs.count - 1, para.anchorY, para.isHeading))
+                }
+            }
+            pageParaMap[pageIndex] = (startParaIdx, pageParaIndicesWithY)
+        }
+
+        // 2. Materialize single-page figures AND stitch facing-page 2-page panoramic spreads into one image!
+        let materializedFigures = PDFLayoutEngine.materializeFiguresWithSpreadStitching(
+            from: allFigureCandidates,
+            magazineSlug: magazineSlug
+        )
+
+        var pendingPageFigures: [(afterParagraphIndex: Int, figure: PDFLayoutEngine.ExtractedFigure)] = []
+        for fig in materializedFigures {
+            let mapped = pageParaMap[fig.pageIndex]
+            let entries = mapped?.entries ?? []
+            let startIdx = mapped?.startParaIdx ?? 0
+            let insertAfter: Int
+            if let closest = entries
+                .filter({ !$0.isHeading })
+                .min(by: { abs($0.anchorY - fig.anchorY) < abs($1.anchorY - fig.anchorY) }) {
+                insertAfter = closest.globalIndex
+            } else if let lastHead = entries.last {
+                insertAfter = lastHead.globalIndex
+            } else {
+                insertAfter = max(0, startIdx - 1)
+            }
+            pendingPageFigures.append((insertAfter, fig))
+        }
+
+        // Insert cropped inline figures cleanly between paragraphs (descending index order preserves offsets)
+        if !pendingPageFigures.isEmpty {
+            let sortedInserts = pendingPageFigures.sorted { lhs, rhs in
+                if lhs.afterParagraphIndex != rhs.afterParagraphIndex {
+                    return lhs.afterParagraphIndex > rhs.afterParagraphIndex
+                }
+                return lhs.figure.anchorY < rhs.figure.anchorY
+            }
+            for item in sortedInserts {
+                let marker = PDFInlineFigureMarker.encode(
+                    url: item.figure.imageURLString,
+                    caption: item.figure.caption
+                )
+                let targetIdx = min(allParagraphs.count, max(0, item.afterParagraphIndex + 1))
+                allParagraphs.insert(marker, at: targetIdx)
+            }
+        }
+
+        // Split inline department markers / sign-offs while preserving figure blocks untouched
+        var splitBlocks: [String] = []
+        for para in allParagraphs {
+            if PDFInlineFigureMarker.isFigureBlock(para) {
+                splitBlocks.append(para)
+                continue
+            }
+            for piece in splitInlineSubsections(para) {
+                let cleaned = piece.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !cleaned.isEmpty {
+                    splitBlocks.append(cleaned)
                 }
             }
         }
 
-        // Final pass: split inline department markers / sign-offs and clean tight PDF hyphen artifacts
-        var polished: [String] = []
-        for para in allParagraphs {
-            for piece in splitInlineSubsections(para) {
-                let cleaned = piece
-                    .replacingOccurrences(of: #"([A-Za-z])- ([a-z])"#, with: "$1-$2", options: .regularExpression)
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                if !cleaned.isEmpty {
-                    polished.append(cleaned)
-                }
-            }
-        }
-        return polished.joined(separator: "\n\n")
+        // Run Tier 1 (UITextChecker deterministic de-kerning/ligature/pull-quote cleanup)
+        // + Tier 2 (surgical FoundationModels pass ONLY on flagged anomalies)
+        let finalBlocks = await PDFTextPolishService.shared.polishArticleParagraphs(splitBlocks)
+        return finalBlocks.joined(separator: "\n\n")
     }
 
-    private func dominantFontMetrics(for selection: PDFSelection) -> (size: CGFloat, isBold: Bool, isItalic: Bool) {
+    private func dominantFontMetrics(for selection: PDFSelection) -> (size: CGFloat, fontName: String, isBold: Bool, isItalic: Bool) {
         guard let attr = selection.attributedString, attr.length > 0 else {
-            return (10.0, false, false)
+            return (10.0, "", false, false)
         }
         var bestSize: CGFloat = 10.0
+        var bestFontName = ""
         var bestBold = false
         var bestItalic = false
         var maxChars = 0
@@ -1933,17 +2510,27 @@ final class FlipsterImportService: NSObject, ObservableObject {
             guard let font = value as? UIFont, range.length > maxChars else { return }
             maxChars = range.length
             bestSize = font.pointSize
+            bestFontName = font.fontName
             let traits = font.fontDescriptor.symbolicTraits
             let nameLower = font.fontName.lowercased()
             bestBold = traits.contains(.traitBold) || nameLower.contains("bold") || nameLower.contains("semibold") || nameLower.contains("black")
             bestItalic = traits.contains(.traitItalic) || nameLower.contains("italic") || nameLower.contains("oblique")
         }
-        return (bestSize, bestBold, bestItalic)
+        return (bestSize, bestFontName, bestBold, bestItalic)
     }
 
-    private func isMarginFolio(_ line: PDFVisualLine, pageBounds: CGRect) -> Bool {
+    private func isMarginFolio(_ line: PDFVisualLine, pageBounds: CGRect, learnedHeaders: Set<String> = []) -> Bool {
         let text = line.text
         let lower = text.lowercased()
+        let marginKey = Self.normalizedRunningMarginKey(text)
+
+        // Learned cross-page running headers/footers (works automatically for National Review, Economist, etc.)
+        if !learnedHeaders.isEmpty && isMarginFolioCandidate(line, pageBounds: pageBounds) {
+            if learnedHeaders.contains(marginKey) {
+                return true
+            }
+        }
+
         // Explicit magazine folio lines anywhere on the page
         if text.range(
             of: #"^\d{0,3}\s*THE NEW YORKER,?\s+[A-Z]+\s+\d{1,2},?\s+\d{4}\s*\d{0,3}$"#,
@@ -1954,11 +2541,13 @@ final class FlipsterImportService: NSObject, ObservableObject {
         let knownMastheads: Set<String> = [
             "the new yorker", "the atlantic", "the new york review",
             "the new york review of books", "new york review of books",
-            "the paris review", "harper’s magazine", "harper's magazine"
+            "the paris review", "harper’s magazine", "harper's magazine",
+            "national review", "nationalreview.com"
         ]
         if knownMastheads.contains(lower) {
             return true
         }
+        // Running footer URLs/sponsor banners anywhere in margin bands
         if isMarginFolioCandidate(line, pageBounds: pageBounds) {
             let compactDigits = text.replacingOccurrences(of: " ", with: "")
             if compactDigits.allSatisfy(\.isNumber) || text.count <= 4 {
@@ -1967,12 +2556,17 @@ final class FlipsterImportService: NSObject, ObservableObject {
             if lower.contains("new yorker")
                 || lower.contains("atlantic")
                 || lower.contains("new york review")
-                || lower.contains("paris review") {
+                || lower.contains("paris review")
+                || lower.contains("national review")
+                || lower.contains("nationalreview.com")
+                || lower.contains("sponsored by ")
+                || lower.hasPrefix("volume ") {
                 return true
             }
-            // Running margin date folio like "JANUARY 2027", "36 JANUARY 2027", or "January 14, 2027"
-            if text.count <= 34 && text.range(
-                of: #"^\d{0,3}\s*(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z.,/&\-\s\d]{0,22}\d{4}\s*\d{0,3}$"#,
+            // Running margin date folio like "JANUARY 2027", "36 JANUARY 2027", "THE WEEK FEBRUARY 2027"
+            // (Skip photo captions like "Patrick Braxton, October 2026" which have a comma after a person's name!)
+            if text.count <= 44 && !text.contains(",") && text.range(
+                of: #"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)[a-z.,/&\-\s\d]{0,16}\d{4}"#,
                 options: [.regularExpression, .caseInsensitive]
             ) != nil {
                 return true
@@ -1983,10 +2577,12 @@ final class FlipsterImportService: NSObject, ObservableObject {
 
     private func buildParagraphs(
         from lines: [PDFVisualLine],
+        page: PDFPage,
         pageBounds: CGRect,
-        bodyFontSize: CGFloat
-    ) -> [String] {
-        // 1. Separate tiny photo credits / captions & top-of-page mastheads/headlines/bylines from column body lines
+        bodyFontSize: CGFloat,
+        dominantBodyFontFamily: String = ""
+    ) -> [PositionedParagraph] {
+        // 1. Separate captions/credits, centered faux-bold pull-quotes, & top-of-page headlines from column body lines
         var topHeadlines: [PDFVisualLine] = []
         var columnCandidates: [PDFVisualLine] = []
 
@@ -2003,16 +2599,31 @@ final class FlipsterImportService: NSObject, ObservableObject {
                 continue
             }
 
-            // Skip tiny photo credits (e.g. "PHOTO ILLUSTRATION BY ...", <80% of body font size)
-            if line.fontSize < bodyFontSize * 0.80 && line.text.count < 160 {
-                let upper = line.text.uppercased()
-                if upper.contains("PHOTO") || upper.contains("ILLUSTRATION") || upper.contains("GETTY") || upper.contains("COURTESY") || upper.contains("ALAMY") {
-                    continue
-                }
+            // Skip standalone captions/credits (including non-italic art captions, "Above:", "Left:", "Opposite page:", etc.)
+            let lineFamily = PDFLayoutEngine.normalizedFontFamily(line.fontName)
+            if PDFLayoutEngine.looksLikeStandaloneCaptionOrCredit(
+                line.text,
+                fontSize: line.fontSize,
+                bodyFontSize: bodyFontSize,
+                isItalic: line.isItalic,
+                fontFamily: lineFamily,
+                bodyFontFamily: dominantBodyFontFamily
+            ) {
+                continue
             }
 
             // Skip short standalone italic photo captions (smaller than body font) so they don't interrupt sentences
             if line.isItalic && line.fontSize < bodyFontSize * 0.94 && line.text.count < 140 {
+                continue
+            }
+
+            // Skip centered ALL-CAPS multi-overprint pull-quote lines embedded inside a column
+            // (e.g. The Atlantic's 3x faux-bold pull-quote lines like "THERE EXISTED / FOR MANY / YEARS AN...")
+            if line.overprintCount >= 2
+                && line.text == line.text.uppercased()
+                && line.text.count <= 26
+                && abs(line.fontSize - bodyFontSize) <= 1.5
+                && line.bounds.width < pageBounds.width * 0.22 {
                 continue
             }
 
@@ -2045,16 +2656,13 @@ final class FlipsterImportService: NSObject, ObservableObject {
             return a.bounds.minX < b.bounds.minX
         }
 
-        // 2. Detect horizontal band splits on multi-subsection pages (e.g. Talk of the Town / Goings On),
-        //    where a top subsection finishes across Col 1->2->3 above a horizontal divider and a new subsection
-        //    starts across Col 1->2->3 below it.
+        // 2. Detect horizontal band splits on multi-subsection pages (e.g. Talk of the Town / Goings On)
         let bandSplitYs = detectHorizontalBandSplits(in: columnCandidates, pageBounds: pageBounds, bodyFontSize: bodyFontSize)
 
         var horizontalBands: [[PDFVisualLine]] = []
         if bandSplitYs.isEmpty {
             horizontalBands = [columnCandidates]
         } else {
-            // bandSplitYs is sorted descending (highest Y split first)
             var upperBound = CGFloat.greatestFiniteMagnitude
             for splitY in bandSplitYs {
                 let band = columnCandidates.filter { $0.bounds.midY < upperBound && $0.bounds.midY >= splitY }
@@ -2065,7 +2673,7 @@ final class FlipsterImportService: NSObject, ObservableObject {
             if !bottomBand.isEmpty { horizontalBands.append(bottomBand) }
         }
 
-        var paragraphs: [String] = []
+        var paragraphs: [PositionedParagraph] = []
 
         // Emit wide top headlines first (grouping adjacent lines of the same font size into one heading)
         if !topHeadlines.isEmpty {
@@ -2077,17 +2685,17 @@ final class FlipsterImportService: NSObject, ObservableObject {
                 if sameStyle {
                     currentHeading = joinWrappedLines(currentHeading, line.text)
                 } else {
-                    paragraphs.append(currentHeading)
+                    paragraphs.append(PositionedParagraph(text: currentHeading, anchorY: prev.bounds.midY, isHeading: true))
                     currentHeading = line.text
                 }
                 prev = line
             }
-            paragraphs.append(currentHeading)
+            paragraphs.append(PositionedParagraph(text: currentHeading, anchorY: prev.bounds.midY, isHeading: true))
         }
 
         // Process each horizontal band completely (Col 1 -> Col 2 -> Col 3) before moving to the next band below
         for bandLines in horizontalBands {
-            let bandParas = extractColumnsInOrder(from: bandLines, pageBounds: pageBounds, bodyFontSize: bodyFontSize)
+            let bandParas = extractColumnsInOrder(from: bandLines, page: page, pageBounds: pageBounds, bodyFontSize: bodyFontSize)
             paragraphs.append(contentsOf: bandParas)
         }
 
@@ -2115,8 +2723,6 @@ final class FlipsterImportService: NSObject, ObservableObject {
             let curr = leftLines[i]
             let gap = above.bounds.minY - curr.bounds.maxY
 
-            // Look for a clear horizontal section break (gap >= 22pt) where a new ALL-CAPS / heading starts
-            // AND there is text in another column to the right above `curr.bounds.maxY`
             guard gap >= 22.0,
                   isLikelyHeadingLine(curr, bodyFontSize: bodyFontSize),
                   !curr.text.hasPrefix("BY ") else {
@@ -2136,31 +2742,84 @@ final class FlipsterImportService: NSObject, ObservableObject {
 
     private func extractColumnsInOrder(
         from bandLines: [PDFVisualLine],
+        page: PDFPage,
         pageBounds: CGRect,
         bodyFontSize: CGFloat
-    ) -> [String] {
-        let sortedByX = bandLines.sorted { $0.bounds.minX < $1.bounds.minX }
-        var columns: [[PDFVisualLine]] = []
+    ) -> [PositionedParagraph] {
+        // Two-pass X-interval column clustering:
+        // Pass 1 seeds true vertical columns from full-width body lines (so drop-cap-indented lines at the top of
+        // a column like National Review p. 50 x=145..333 attach cleanly to the column x=64..333 instead of forming a fake column!).
         let columnGapThreshold = max(36.0, pageBounds.width * 0.12)
+        struct ColumnBucket {
+            var lines: [PDFVisualLine]
+            var leftX: CGFloat
+            var rightX: CGFloat
+        }
 
-        for line in sortedByX {
-            var placed = false
-            for idx in 0..<columns.count {
-                let colMinX = columns[idx].map(\.bounds.minX).min() ?? 0
-                if abs(line.bounds.minX - colMinX) < columnGapThreshold {
-                    columns[idx].append(line)
-                    placed = true
-                    break
-                }
+        let seedCandidates = bandLines
+            .filter { abs($0.fontSize - bodyFontSize) <= 1.8 && $0.text.count >= 24 }
+            .sorted { $0.bounds.width > $1.bounds.width }
+
+        var buckets: [ColumnBucket] = []
+        var placedIndices: Set<Int> = []
+
+        func horizontalOverlapRatio(_ a: CGRect, left: CGFloat, right: CGFloat) -> CGFloat {
+            let inter = min(a.maxX, right) - max(a.minX, left)
+            guard inter > 0 else { return 0 }
+            return inter / max(1.0, a.width)
+        }
+
+        // Seed columns from widest body lines first (sorted left to right)
+        for line in seedCandidates.sorted(by: { $0.bounds.minX < $1.bounds.minX }) {
+            let matchIdx = buckets.indices.first { idx in
+                let b = buckets[idx]
+                let closeLeft = abs(line.bounds.minX - b.leftX) < columnGapThreshold
+                let sameRightWrap = abs(line.bounds.maxX - b.rightX) <= 22.0
+                    && horizontalOverlapRatio(line.bounds, left: b.leftX, right: b.rightX) >= 0.55
+                return closeLeft || sameRightWrap
             }
-            if !placed {
-                columns.append([line])
+            if let idx = matchIdx {
+                buckets[idx].lines.append(line)
+                buckets[idx].leftX = min(buckets[idx].leftX, line.bounds.minX)
+                buckets[idx].rightX = max(buckets[idx].rightX, line.bounds.maxX)
+            } else {
+                buckets.append(ColumnBucket(lines: [line], leftX: line.bounds.minX, rightX: line.bounds.maxX))
             }
         }
 
+        // Clear seed lines and re-assign ALL bandLines cleanly in a single pass against the seeded column X-spans
+        for idx in buckets.indices { buckets[idx].lines.removeAll(keepingCapacity: true) }
+
+        for (rawIdx, line) in bandLines.enumerated() {
+            // Best matching column: highest X-interval overlap, or closest minX within columnGapThreshold
+            var bestIdx: Int?
+            var bestScore: CGFloat = 0
+            for idx in buckets.indices {
+                let b = buckets[idx]
+                let ov = horizontalOverlapRatio(line.bounds, left: b.leftX, right: b.rightX)
+                let sameRight = abs(line.bounds.maxX - b.rightX) <= 24.0
+                let closeLeft = abs(line.bounds.minX - b.leftX) < columnGapThreshold
+                if ov >= 0.45 || (sameRight && ov >= 0.30) || closeLeft {
+                    let score = ov * 100.0 + (sameRight ? 25.0 : 0.0) - abs(line.bounds.minX - b.leftX) * 0.2
+                    if score > bestScore {
+                        bestScore = score
+                        bestIdx = idx
+                    }
+                }
+            }
+            if let idx = bestIdx {
+                buckets[idx].lines.append(line)
+                placedIndices.insert(rawIdx)
+            } else {
+                buckets.append(ColumnBucket(lines: [line], leftX: line.bounds.minX, rightX: line.bounds.maxX))
+                placedIndices.insert(rawIdx)
+            }
+        }
+
+        var columns = buckets.filter { !$0.lines.isEmpty }.map(\.lines)
         columns.sort { ($0.map(\.bounds.minX).min() ?? 0) < ($1.map(\.bounds.minX).min() ?? 0) }
 
-        var columnOutputParagraphs: [String] = []
+        var columnOutputParagraphs: [PositionedParagraph] = []
         for var col in columns {
             col.sort { a, b in
                 if abs(a.bounds.maxY - b.bounds.maxY) > 2.5 {
@@ -2169,22 +2828,97 @@ final class FlipsterImportService: NSObject, ObservableObject {
                 return a.bounds.minX < b.bounds.minX
             }
 
+            // Merge distinct non-overlapping fragments on the exact same Y inside the same column (e.g. "to" + "go. He was...")
+            // Require matching font family + close font size + tight gap so captions never glue onto adjacent body columns!
+            var mergedCol: [PDFVisualLine] = []
+            for item in col {
+                if var prev = mergedCol.last,
+                   abs(prev.bounds.midY - item.bounds.midY) <= 3.0,
+                   abs(prev.fontSize - item.fontSize) <= 0.8,
+                   PDFLayoutEngine.normalizedFontFamily(prev.fontName) == PDFLayoutEngine.normalizedFontFamily(item.fontName),
+                   item.bounds.minX >= prev.bounds.maxX - 4.0,
+                   (item.bounds.minX - prev.bounds.maxX) <= 14.0 {
+                    prev.text = joinWrappedLines(prev.text, item.text)
+                    prev.bounds = prev.bounds.union(item.bounds)
+                    mergedCol[mergedCol.count - 1] = prev
+                } else {
+                    mergedCol.append(item)
+                }
+            }
+            col = mergedCol
+
+            // Re-attach split 1-letter drop caps ("O" + "n the eighth day..." -> "On the eighth day...")
+            // AND detach drop caps glued onto subheads ("YBuilt for Trouble" + "ou may not..." -> "Built for Trouble" + "You may not...")
+            col = reattachDropCaps(in: col, bodyFontSize: bodyFontSize)
+
             let bodyLinesInCol = col.filter { abs($0.fontSize - bodyFontSize) <= 1.8 && $0.text.count >= 18 }
             let sortedMinXs = bodyLinesInCol.map(\.bounds.minX).sorted()
             let sortedMaxXs = bodyLinesInCol.map(\.bounds.maxX).sorted()
             let colLeftX = sortedMinXs.isEmpty ? (col.map(\.bounds.minX).min() ?? 0) : sortedMinXs[sortedMinXs.count / 5]
             let colRightX = sortedMaxXs.isEmpty ? (col.map(\.bounds.maxX).max() ?? 0) : sortedMaxXs[(sortedMaxXs.count * 4) / 5]
 
-            var colParagraphs: [String] = []
+            // Vector/graphic drop-cap recovery via offline Vision OCR + 32x32 glyph template matching:
+            // When a magazine draws a giant vector outline drop cap ("F" in "Father’s Day") with no PDF text glyph,
+            // the opening line is indented >= 22pt to the right of `colLeftX` and starts lowercase ("ather’s Day...").
+            for idx in col.indices {
+                let line = col[idx]
+                guard abs(line.fontSize - bodyFontSize) <= 2.0,
+                      line.bounds.minX - colLeftX >= 22.0,
+                      let firstChar = line.text.first, firstChar.isLowercase else {
+                    continue
+                }
+                let isParaOpening: Bool = {
+                    if idx == 0 { return true }
+                    let prev = col[idx - 1]
+                    let vGap = prev.bounds.minY - line.bounds.maxY
+                    return isLikelyHeadingLine(prev, bodyFontSize: bodyFontSize)
+                        || endsLikeSentence(prev.text)
+                        || vGap > max(8.0, line.bounds.height) * 0.85
+                }()
+                guard isParaOpening else { continue }
+
+                // Find the first full-width (non-indented) line below this opening line so the drop-cap crop
+                // stops cleanly ABOVE the body text beneath the drop cap!
+                let stopAboveY: CGFloat? = col[(idx + 1)...]
+                    .first(where: { ($0.bounds.minX - colLeftX) < 12.0 && $0.bounds.maxY < line.bounds.minY })?
+                    .bounds.maxY
+
+                // Restrict candidate letters to A-Z that form a valid English word with the decapitated stem
+                let firstStem = String(line.text.prefix(while: { $0.isLetter }))
+                let validCandidates: [Character] = firstStem.isEmpty ? [] : Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ").filter { ch in
+                    PDFTextPolishService.shared.isValidEnglishWord(String(ch) + firstStem)
+                }
+
+                if let letter = PDFLayoutEngine.recognizeVectorDropCap(
+                    on: page,
+                    leftOf: line.bounds,
+                    pageBounds: pageBounds,
+                    stopAboveY: stopAboveY,
+                    candidateLetters: validCandidates
+                ) {
+                    col[idx].text = String(letter) + line.text
+                }
+            }
+
+            var colParagraphs: [PositionedParagraph] = []
             var currentPara = ""
+            var currentParaStartY: CGFloat = 0
+            var currentParaIsHeading = false
             var prevLine: PDFVisualLine?
 
             func flushPara() {
                 let trimmed = currentPara.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty {
-                    colParagraphs.append(trimmed)
+                if !trimmed.isEmpty && !looksLikePartialPageAdBlock(trimmed) {
+                    colParagraphs.append(
+                        PositionedParagraph(
+                            text: trimmed,
+                            anchorY: currentParaStartY,
+                            isHeading: currentParaIsHeading
+                        )
+                    )
                 }
                 currentPara = ""
+                currentParaIsHeading = false
             }
 
             for line in col {
@@ -2225,8 +2959,10 @@ final class FlipsterImportService: NSObject, ObservableObject {
                         && abs(line.fontSize - prev.fontSize) < 1.5
                         && vGap < lineH * 0.75
                         && !line.text.hasPrefix("BY ")
+                    let prevEndsWithHyphen = (prev.text.hasSuffix("-") || prev.text.hasSuffix("\u{2010}") || prev.text.hasSuffix("\u{2011}"))
+                        && line.text.first?.isLowercase == true
 
-                    if !continueSameHeading && (
+                    if !continueSameHeading && !prevEndsWithHyphen && (
                         isIndentedStart
                         || hasLargeVerticalGap
                         || prevEndedShortSentence
@@ -2240,6 +2976,8 @@ final class FlipsterImportService: NSObject, ObservableObject {
 
                 if currentPara.isEmpty {
                     currentPara = line.text
+                    currentParaStartY = line.bounds.midY
+                    currentParaIsHeading = isHeading
                 } else {
                     currentPara = joinWrappedLines(currentPara, line.text)
                 }
@@ -2250,8 +2988,8 @@ final class FlipsterImportService: NSObject, ObservableObject {
             for (cIdx, p) in colParagraphs.enumerated() {
                 if cIdx == 0,
                    let prevLast = columnOutputParagraphs.last,
-                   shouldStitchAcrossPageBreak(previous: prevLast, next: p) {
-                    columnOutputParagraphs[columnOutputParagraphs.count - 1] = joinWrappedLines(prevLast, p)
+                   shouldStitchAcrossPageBreak(previous: prevLast.text, next: p.text) {
+                    columnOutputParagraphs[columnOutputParagraphs.count - 1].text = joinWrappedLines(prevLast.text, p.text)
                 } else {
                     columnOutputParagraphs.append(p)
                 }
@@ -2259,6 +2997,65 @@ final class FlipsterImportService: NSObject, ObservableObject {
         }
 
         return columnOutputParagraphs
+    }
+
+    /// Re-attaches standalone 1-letter drop caps ("O" + "n the eighth day...") and detaches
+    /// drop caps merged with subheads ("YBuilt for Trouble" + "ou may not...").
+    private func reattachDropCaps(in col: [PDFVisualLine], bodyFontSize: CGFloat) -> [PDFVisualLine] {
+        guard col.count >= 2 else { return col }
+        var lines = col
+        var i = 0
+        while i < lines.count - 1 {
+            let curr = lines[i]
+            let next = lines[i + 1]
+            let nextStartsLower = next.text.first?.isLowercase == true
+
+            // Case 1: Standalone single uppercase letter drop cap ("O" -> "n the eighth day...")
+            if curr.text.count == 1,
+               let ch = curr.text.first, ch.isUppercase,
+               nextStartsLower,
+               abs(next.fontSize - bodyFontSize) <= 2.0 {
+                lines[i + 1].text = String(ch) + next.text
+                lines.remove(at: i)
+                continue
+            }
+
+            // Case 2: Tall drop-cap box merged by PDFKit with subhead ("YBuilt for Trouble" -> "ou may not believe...")
+            if nextStartsLower,
+               curr.bounds.height > 48.0,
+               curr.text.count >= 4,
+               let first = curr.text.first, first.isUppercase,
+               let second = curr.text.dropFirst().first, second.isUppercase,
+               let third = curr.text.dropFirst(2).first, third.isLowercase {
+                lines[i].text = String(curr.text.dropFirst())
+                lines[i + 1].text = String(first) + next.text
+            }
+            i += 1
+        }
+        return lines
+    }
+
+    /// Filters isolated partial-page publisher ads / classifieds blocks on shared editorial pages
+    /// (e.g. NYRB half-page book catalog blurbs containing ISBNs, URLs + phone numbers, or classifieds notices).
+    private func looksLikePartialPageAdBlock(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        if lower.contains("to place an ad") || lower.contains("the classifieds") { return true }
+        if lower.range(of: #"\b97[89][-\d]{10,14}\b"#, options: .regularExpression) != nil { return true }
+        if lower.contains("author’s website:") || lower.contains("author's website:") { return true }
+        if lower.contains("available on amazon") && text.count < 450 { return true }
+        if text.count < 260,
+           lower.range(of: #"\b\d{3}[-.]\d{3}[-.]\d{4}\b"#, options: .regularExpression) != nil,
+           (lower.contains(".com") || lower.contains(".org") || lower.contains(".edu") || lower.contains("@")) {
+            return true
+        }
+        if text.count < 200,
+           (lower.contains("for more information on this unique program")
+            || lower.contains("copyright © ")
+            || lower.contains("all rights reserved. nothing in this publication")
+            || lower.contains("the cover date of the next issue")) {
+            return true
+        }
+        return false
     }
 
     private func isLikelyHeadingLine(_ line: PDFVisualLine, bodyFontSize: CGFloat) -> Bool {
@@ -2308,21 +3105,36 @@ final class FlipsterImportService: NSObject, ObservableObject {
 
     private func joinWrappedLines(_ left: String, _ right: String) -> String {
         let l = left.trimmingCharacters(in: .whitespaces)
-        let r = right.trimmingCharacters(in: .whitespaces)
+        var r = right.trimmingCharacters(in: .whitespaces)
         guard !l.isEmpty else { return r }
         guard !r.isEmpty else { return l }
 
-        // Handle hyphenated word wrap across PDF column lines carefully
-        if l.hasSuffix("-"), let firstScalar = r.unicodeScalars.first, CharacterSet.lowercaseLetters.contains(firstScalar) {
+        // Deduplicate single overlapping punctuation/letter at the seam of a PDFKit multi-line split
+        // (e.g. National Review p. 50 "...true:" + ": Architects..." or "...dedicated to" + "o Ulysses...")
+        if let lLast = l.last, let rFirst = r.first, lLast == rFirst {
+            if [":", ";", ","].contains(lLast) {
+                r = String(r.dropFirst()).trimmingCharacters(in: .whitespaces)
+            } else if lLast.isLowercase, r.dropFirst().first == " " {
+                r = String(r.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+            }
+        }
+        guard !r.isEmpty else { return l }
+
+        // Handle ASCII & Unicode hyphenated word wraps ("-", "‐", "‑") across PDF column lines
+        let endsWithHyphen = l.hasSuffix("-") || l.hasSuffix("\u{2010}") || l.hasSuffix("\u{2011}")
+        if endsWithHyphen, let firstScalar = r.unicodeScalars.first, CharacterSet.lowercaseLetters.contains(firstScalar) {
             let prefixWord = l.dropLast().split(separator: " ").last.map { String($0).lowercased() } ?? ""
+            let suffixWord = r.split(separator: " ").first.map { String($0).trimmingCharacters(in: .punctuationCharacters).lowercased() } ?? ""
+            let joinedCandidate = prefixWord + suffixWord
             let keepHyphenPrefixes: Set<String> = [
                 "self", "non", "anti", "co", "ex", "mid", "all", "well", "high", "low",
                 "full", "half", "long", "short", "white", "black", "blue", "red", "camo",
                 "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety",
                 "cross", "bog", "lower", "upper", "twelve", "eight", "ten", "dorm"
             ]
-            if keepHyphenPrefixes.contains(prefixWord) {
-                return l + r
+            // Only keep the hyphen if the prefix is a compound prefix AND the joined word isn't a real single word (e.g. "Mid-dle" -> "Middle")
+            if keepHyphenPrefixes.contains(prefixWord) && !PDFTextPolishService.shared.isValidEnglishWord(joinedCandidate) {
+                return String(l.dropLast()) + "-" + r
             }
             return String(l.dropLast()) + r
         }
@@ -2717,7 +3529,7 @@ final class FlipsterImportService: NSObject, ObservableObject {
         return last
     }
 
-    private static let autoLoginSFPLBodyJS = """
+    static let autoLoginSFPLBodyJS = """
         const userInput = document.getElementById('barcode')
             || document.querySelector('input[name="user"], input[type="text"]');
         const pinInput = document.getElementById('pin')

@@ -11,6 +11,7 @@
 		06BE44784FAAEC87E60409F2 /* IssuePlaylist.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BD3EC4AA693FF2F797A4098 /* IssuePlaylist.swift */; };
 		11E715178C75CD56A7DA887B /* ExploreView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38CEB4A456BACFAC98DAD23B /* ExploreView.swift */; };
 		1A2E40A574768C1B525795CC /* DiaryEntry.swift in Sources */ = {isa = PBXBuildFile; fileRef = 63503D944317C9B61872DC12 /* DiaryEntry.swift */; };
+		B2C3D4E5F60718293A4B5C61 /* ReadingList.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2C3D4E5F60718293A4B5C60 /* ReadingList.swift */; };
 		28AEA850B835733E26DA5A84 /* DefaultPublications.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66E1C7A1C8FB2E75FD1DF554 /* DefaultPublications.swift */; };
 		2CC7C73D3B25A1759A4D3928 /* AddSourceSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A89D8F4E95A3FA6AFB1735C /* AddSourceSheet.swift */; };
 		3BE63AA52D2CA345D4C6516D /* QuotesBrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 093F83892622FE105E8A3CF3 /* QuotesBrowserView.swift */; };
@@ -35,8 +36,29 @@
 		EBCB78ADE7E0120CD72E6E49 /* OfflineDownloader.swift in Sources */ = {isa = PBXBuildFile; fileRef = F5FE14807A56A39436AA3D6B /* OfflineDownloader.swift */; };
 		A1B2C3D4E5F60718293A4B5D /* SubstackSyncService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B5C /* SubstackSyncService.swift */; };
 		D4E5F60718293A4B5C6D7E81 /* FlipsterImportService.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4E5F60718293A4B5C6D7E80 /* FlipsterImportService.swift */; };
+		E5F60718293A4B5C6D7E8F91 /* PDFLayoutEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5F60718293A4B5C6D7E8F90 /* PDFLayoutEngine.swift */; };
+		F60718293A4B5C6D7E8F90A1 /* PDFTextPolishService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F60718293A4B5C6D7E8F90A0 /* PDFTextPolishService.swift */; };
 		EF1919D5D44201D8E954AAF6 /* AccountConnectionsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 231A961F63B97417C84C1CEE /* AccountConnectionsView.swift */; };
+		AA11BB22CC33DD44EE55FF01 /* MontaigneUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11BB22CC33DD44EE55FF02 /* MontaigneUITests.swift */; };
 /* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		AA11BB22CC33DD44EE55FF10 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 9E22AF4D34A8CAEF525B2BD2 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 1EC3BD51CF30F48545DEDEA6;
+			remoteInfo = Montaigne;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXTargetDependency section */
+		AA11BB22CC33DD44EE55FF11 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 1EC3BD51CF30F48545DEDEA6 /* Montaigne */;
+			targetProxy = AA11BB22CC33DD44EE55FF10 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin PBXFileReference section */
 		0640387ADF3000B794175728 /* MontaigneApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MontaigneApp.swift; sourceTree = "<group>"; };
@@ -55,6 +77,7 @@
 		60EC1C4B584C0556F38A493B /* ReadingDiaryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadingDiaryView.swift; sourceTree = "<group>"; };
 		62964F2A1FB39C8E5698DD69 /* AuthenticatedWebView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthenticatedWebView.swift; sourceTree = "<group>"; };
 		63503D944317C9B61872DC12 /* DiaryEntry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiaryEntry.swift; sourceTree = "<group>"; };
+		B2C3D4E5F60718293A4B5C60 /* ReadingList.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadingList.swift; sourceTree = "<group>"; };
 		66E1C7A1C8FB2E75FD1DF554 /* DefaultPublications.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DefaultPublications.swift; sourceTree = "<group>"; };
 		6992350A7E32EB3BCBBF00AC /* Article.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Article.swift; sourceTree = "<group>"; };
 		7455E5B5160E71CD7ADF6766 /* Montaigne.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Montaigne.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -70,10 +93,21 @@
 		F5FE14807A56A39436AA3D6B /* OfflineDownloader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OfflineDownloader.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F60718293A4B5C /* SubstackSyncService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubstackSyncService.swift; sourceTree = "<group>"; };
 		D4E5F60718293A4B5C6D7E80 /* FlipsterImportService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlipsterImportService.swift; sourceTree = "<group>"; };
+		E5F60718293A4B5C6D7E8F90 /* PDFLayoutEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PDFLayoutEngine.swift; sourceTree = "<group>"; };
+		F60718293A4B5C6D7E8F90A0 /* PDFTextPolishService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PDFTextPolishService.swift; sourceTree = "<group>"; };
+		AA11BB22CC33DD44EE55FF02 /* MontaigneUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MontaigneUITests.swift; sourceTree = "<group>"; };
+		AA11BB22CC33DD44EE55FF03 /* MontaigneUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MontaigneUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
 		63A452789875E7072AC0CC91 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AA11BB22CC33DD44EE55FF04 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -93,6 +127,8 @@
 				F5FE14807A56A39436AA3D6B /* OfflineDownloader.swift */,
 				A1B2C3D4E5F60718293A4B5C /* SubstackSyncService.swift */,
 				D4E5F60718293A4B5C6D7E80 /* FlipsterImportService.swift */,
+				E5F60718293A4B5C6D7E8F90 /* PDFLayoutEngine.swift */,
+				F60718293A4B5C6D7E8F90A0 /* PDFTextPolishService.swift */,
 			);
 			path = Services;
 			sourceTree = "<group>";
@@ -121,6 +157,7 @@
 			children = (
 				6992350A7E32EB3BCBBF00AC /* Article.swift */,
 				63503D944317C9B61872DC12 /* DiaryEntry.swift */,
+				B2C3D4E5F60718293A4B5C60 /* ReadingList.swift */,
 				7BD3EC4AA693FF2F797A4098 /* IssuePlaylist.swift */,
 				098FA15C20A4F7A93FB6C374 /* Publication.swift */,
 				DDA7E5DFFB1A275B397E457C /* Quote.swift */,
@@ -143,6 +180,7 @@
 			isa = PBXGroup;
 			children = (
 				9EF011F9FD7043D71215462B /* Montaigne */,
+				AA11BB22CC33DD44EE55FF05 /* MontaigneUITests */,
 				F50DE7BE862E0E0B44EBA0CE /* Products */,
 			);
 			sourceTree = "<group>";
@@ -212,8 +250,17 @@
 			isa = PBXGroup;
 			children = (
 				7455E5B5160E71CD7ADF6766 /* Montaigne.app */,
+				AA11BB22CC33DD44EE55FF03 /* MontaigneUITests.xctest */,
 			);
 			name = Products;
+			sourceTree = "<group>";
+		};
+		AA11BB22CC33DD44EE55FF05 /* MontaigneUITests */ = {
+			isa = PBXGroup;
+			children = (
+				AA11BB22CC33DD44EE55FF02 /* MontaigneUITests.swift */,
+			);
+			path = MontaigneUITests;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -236,6 +283,23 @@
 			productReference = 7455E5B5160E71CD7ADF6766 /* Montaigne.app */;
 			productType = "com.apple.product-type.application";
 		};
+		AA11BB22CC33DD44EE55FF06 /* MontaigneUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AA11BB22CC33DD44EE55FF07 /* Build configuration list for PBXNativeTarget "MontaigneUITests" */;
+			buildPhases = (
+				AA11BB22CC33DD44EE55FF08 /* Sources */,
+				AA11BB22CC33DD44EE55FF04 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				AA11BB22CC33DD44EE55FF11 /* PBXTargetDependency */,
+			);
+			name = MontaigneUITests;
+			productName = MontaigneUITests;
+			productReference = AA11BB22CC33DD44EE55FF03 /* MontaigneUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -245,6 +309,11 @@
 				BuildIndependentTargetsInParallel = 1;
 				LastSwiftUpdateCheck = 1600;
 				LastUpgradeCheck = 2730;
+				TargetAttributes = {
+					AA11BB22CC33DD44EE55FF06 = {
+						TestTargetID = 1EC3BD51CF30F48545DEDEA6;
+					};
+				};
 			};
 			buildConfigurationList = A9BB4651C553DB2A3303E7A4 /* Build configuration list for PBXProject "Montaigne" */;
 			compatibilityVersion = "Xcode 14.0";
@@ -260,6 +329,7 @@
 			projectRoot = "";
 			targets = (
 				1EC3BD51CF30F48545DEDEA6 /* Montaigne */,
+				AA11BB22CC33DD44EE55FF06 /* MontaigneUITests */,
 			);
 		};
 /* End PBXProject section */
@@ -285,6 +355,7 @@
 				EA03BF4DEDDF56835E2E94C8 /* RootTabView.swift in Sources */,
 				52F2297CA9621DE3724D18EE /* Article.swift in Sources */,
 				1A2E40A574768C1B525795CC /* DiaryEntry.swift in Sources */,
+				B2C3D4E5F60718293A4B5C61 /* ReadingList.swift in Sources */,
 				06BE44784FAAEC87E60409F2 /* IssuePlaylist.swift in Sources */,
 				66F9DBA00B161A6975E46F35 /* Publication.swift in Sources */,
 				754E6FA6EEBBEAB30BD46DED /* Quote.swift in Sources */,
@@ -295,6 +366,8 @@
 				EBCB78ADE7E0120CD72E6E49 /* OfflineDownloader.swift in Sources */,
 				A1B2C3D4E5F60718293A4B5D /* SubstackSyncService.swift in Sources */,
 				D4E5F60718293A4B5C6D7E81 /* FlipsterImportService.swift in Sources */,
+				E5F60718293A4B5C6D7E8F91 /* PDFLayoutEngine.swift in Sources */,
+				F60718293A4B5C6D7E8F90A1 /* PDFTextPolishService.swift in Sources */,
 				E1BAF4677074CD34E3EF20C0 /* DiaryDayDetailView.swift in Sources */,
 				6C1ABE77EBDBB7B6F6FB7EDB /* ReadingDiaryView.swift in Sources */,
 				2CC7C73D3B25A1759A4D3928 /* AddSourceSheet.swift in Sources */,
@@ -308,6 +381,14 @@
 				3BE63AA52D2CA345D4C6516D /* QuotesBrowserView.swift in Sources */,
 				8FF0A083E3EC9778463A224C /* ArticleReaderView.swift in Sources */,
 				D0215DEE257BC74C99A44DC3 /* AuthenticatedWebView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AA11BB22CC33DD44EE55FF08 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA11BB22CC33DD44EE55FF01 /* MontaigneUITests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -449,6 +530,40 @@
 			};
 			name = Release;
 		};
+		AA11BB22CC33DD44EE55FF0A /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.axeldurham.montaigne.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = Montaigne;
+			};
+			name = Debug;
+		};
+		AA11BB22CC33DD44EE55FF0B /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.axeldurham.montaigne.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = Montaigne;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -466,6 +581,15 @@
 			buildConfigurations = (
 				77A93C8768AEBF2E66B3BBC4 /* Debug */,
 				B69B09E9346F661E05143C86 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AA11BB22CC33DD44EE55FF07 /* Build configuration list for PBXNativeTarget "MontaigneUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AA11BB22CC33DD44EE55FF0A /* Debug */,
+				AA11BB22CC33DD44EE55FF0B /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

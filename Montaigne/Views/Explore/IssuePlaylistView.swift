@@ -9,28 +9,54 @@ import SwiftUI
 struct IssuePlaylistView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
-    @Bindable var issue: IssuePlaylist
+    @Query(sort: \ReadingList.updatedAt, order: .reverse) private var readingLists: [ReadingList]
+    @State private var issue: IssuePlaylist
     @ObservedObject private var downloader = OfflineDownloader.shared
     @ObservedObject private var flipsterImporter = FlipsterImportService.shared
 
     @State private var showingSignInSheet = false
     @State private var showingSFPLSheet = false
+    @State private var showingPickIssueArticles = false
+    @State private var isLoadingBackIssues = false
     @State private var washHex: String = "#C97D82"
+    @State private var addToListArticle: Article?
+    @State private var editingNoteArticle: Article?
+    @State private var listToast: ListQuickActionToast?
+    @State private var toastDismissTask: Task<Void, Never>?
+
+    init(issue: IssuePlaylist) {
+        _issue = State(initialValue: issue)
+    }
 
     private var isSFPLIssue: Bool {
         issue.issueKey.hasPrefix("sfpl-pdf-")
     }
 
-    private var issueDateDisplay: String {
-        let stripped = issue.title
-            .replacingOccurrences(of: issue.publication?.name ?? "", with: "")
+    private var isAsterisk: Bool {
+        guard let pub = issue.publication else { return false }
+        return FeedService.isAsteriskPublication(pub)
+    }
+
+    private var sortedPublicationIssues: [IssuePlaylist] {
+        (issue.publication?.issues ?? [])
+            .filter { !$0.articles.isEmpty }
+            .sorted { $0.publishedAt > $1.publishedAt }
+    }
+
+    private func formattedIssueLabel(for target: IssuePlaylist) -> String {
+        let stripped = target.title
+            .replacingOccurrences(of: target.publication?.name ?? "", with: "")
             .replacingOccurrences(of: "·", with: "")
             .replacingOccurrences(of: "(SFPL)", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        if !stripped.isEmpty && stripped.count <= 26 {
+        if !stripped.isEmpty && stripped.count <= 40 {
             return stripped
         }
-        return DateFormatters.monthDay.string(from: issue.publishedAt)
+        return DateFormatters.monthDay.string(from: target.publishedAt)
+    }
+
+    private var issueDateDisplay: String {
+        formattedIssueLabel(for: issue)
     }
 
     var body: some View {
@@ -56,12 +82,55 @@ struct IssuePlaylistView: View {
                             .foregroundStyle(AppTheme.primaryInk)
                             .fixedSize(horizontal: false, vertical: true)
 
-                        Text(issueDateDisplay)
-                            .font(AppTheme.uiTitle(26, weight: .semibold))
-                            .foregroundStyle(AppTheme.secondaryInk)
+                        if sortedPublicationIssues.count > 1 || isAsterisk {
+                            Menu {
+                                ForEach(sortedPublicationIssues) { candidate in
+                                    Button {
+                                        withAnimation(.easeInOut(duration: 0.28)) {
+                                            issue = candidate
+                                        }
+                                    } label: {
+                                        if candidate.id == issue.id {
+                                            Label(formattedIssueLabel(for: candidate), systemImage: "checkmark")
+                                        } else {
+                                            Text(formattedIssueLabel(for: candidate))
+                                        }
+                                    }
+                                }
+
+                                if isAsterisk, let pub = issue.publication, sortedPublicationIssues.count < 16 {
+                                    Divider()
+                                    Button {
+                                        loadAllAsteriskBackIssues(for: pub)
+                                    } label: {
+                                        Label("Load All Back Issues", systemImage: "books.vertical")
+                                    }
+                                    .disabled(isLoadingBackIssues)
+                                }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Text(issueDateDisplay)
+                                        .font(AppTheme.uiTitle(26, weight: .semibold))
+                                        .foregroundStyle(AppTheme.secondaryInk)
+                                        .multilineTextAlignment(.leading)
+                                    Image(systemName: "chevron.down")
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(AppTheme.tertiaryInk)
+                                    if isLoadingBackIssues {
+                                        ProgressView()
+                                            .scaleEffect(0.75)
+                                    }
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            Text(issueDateDisplay)
+                                .font(AppTheme.uiTitle(26, weight: .semibold))
+                                .foregroundStyle(AppTheme.secondaryInk)
+                        }
 
                         HStack(spacing: 8) {
-                            Text("\(issue.articles.count) links")
+                            Text("\(issue.articles.count) link\(issue.articles.count == 1 ? "" : "s")")
                             if issue.offlineCount > 0 {
                                 Text("· \(issue.offlineCount) offline")
                             }
@@ -78,17 +147,62 @@ struct IssuePlaylistView: View {
                     // Borderless article rows on the tinted canvas
                     LazyVStack(alignment: .leading, spacing: 18) {
                         ForEach(issue.sortedArticles) { article in
-                            NavigationLink {
-                                ArticleReaderView(
+                            let articleLists = ReadingListManager.listsContaining(article.id, in: readingLists)
+                            let isInToRead = articleLists.contains(where: \.isDefaultToRead)
+
+                            HStack(alignment: .top, spacing: 6) {
+                                NavigationLink {
+                                    ArticleReaderView(
+                                        article: article,
+                                        queue: issue.sortedArticles,
+                                        queueName: issue.publication?.name ?? issue.title
+                                    )
+                                } label: {
+                                    playlistArticleRow(article, lists: articleLists)
+                                }
+                                .buttonStyle(.plain)
+
+                                ArticleQuickListButton(
                                     article: article,
-                                    queue: issue.sortedArticles,
-                                    queueName: issue.publication?.name ?? issue.title
+                                    lists: readingLists,
+                                    style: .row,
+                                    onQuickToggled: { outcome in
+                                        showListToast(article: article, outcome: outcome)
+                                    },
+                                    onOpenListPicker: {
+                                        addToListArticle = article
+                                    }
                                 )
-                            } label: {
-                                playlistArticleRow(article)
+                                .padding(.top, 2)
                             }
-                            .buttonStyle(.plain)
                             .contextMenu {
+                                Button {
+                                    let outcome = ReadingListManager.toggleToRead(for: article, in: modelContext)
+                                    showListToast(article: article, outcome: outcome)
+                                } label: {
+                                    Label(
+                                        isInToRead ? "Remove from \"To read\"" : "Add to \"To read\"",
+                                        systemImage: isInToRead ? "bookmark.slash" : "bookmark"
+                                    )
+                                }
+
+                                Button {
+                                    addToListArticle = article
+                                } label: {
+                                    Label("Add to List…", systemImage: "list.bullet.rectangle.portrait")
+                                }
+
+                                Button {
+                                    editingNoteArticle = article
+                                } label: {
+                                    Label(
+                                        (article.userNote?.isEmpty == false) ? "Edit Note" : "Add Note",
+                                        systemImage: "note.text"
+                                    )
+                                }
+
+                                Divider()
+
                                 Button {
                                     toggleRead(article)
                                 } label: {
@@ -136,12 +250,27 @@ struct IssuePlaylistView: View {
 
             // Floating top glass bar
             topFloatingControls
+
+            // Floating one-tap "To read" confirmation toast
+            if let toast = listToast {
+                VStack {
+                    Spacer()
+                    ListActionToastBanner(toast: toast) {
+                        dismissListToast()
+                        addToListArticle = toast.article
+                    }
+                    .padding(.bottom, 92)
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
         }
         .toolbar(.hidden, for: .navigationBar)
+        .enableSwipeBack()
         .onAppear {
             washHex = issue.sortedArticles.first?.keyColorHex ?? issue.accentHex
         }
-        .task(id: issue.coverImageURL) {
+        .task(id: issue.id) {
+            washHex = issue.sortedArticles.first?.keyColorHex ?? issue.accentHex
             if let cover = issue.coverImageURL ?? issue.sortedArticles.first?.coverImageURL {
                 let palette = await ColorExtractor.shared.palette(forImageURL: cover, fallbackHex: issue.accentHex)
                 await MainActor.run {
@@ -161,6 +290,15 @@ struct IssuePlaylistView: View {
         }
         .sheet(isPresented: $showingSFPLSheet) {
             SFPLLibrarySheet(initialMode: .autoSync)
+        }
+        .sheet(isPresented: $showingPickIssueArticles) {
+            PickIssueArticlesForListSheet(issue: issue)
+        }
+        .sheet(item: $addToListArticle) { article in
+            AddToListSheet(article: article)
+        }
+        .sheet(item: $editingNoteArticle) { article in
+            EditArticleNoteSheet(article: article)
         }
     }
 
@@ -186,20 +324,28 @@ struct IssuePlaylistView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Download Issue Offline")
 
+                let allIssueArticlesListed = !issue.articles.isEmpty
+                    && issue.articles.allSatisfy { art in readingLists.contains { $0.contains(art.id) } }
                 Button {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
-                        issue.isSavedToLibrary.toggle()
-                        try? modelContext.save()
-                    }
+                    showingPickIssueArticles = true
                 } label: {
-                    Image(systemName: issue.isSavedToLibrary ? "checkmark" : "plus")
+                    Image(systemName: allIssueArticlesListed ? "checkmark" : "plus")
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(AppTheme.primaryInk)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(issue.isSavedToLibrary ? "Saved to Lists" : "Save Issue to Lists")
+                .accessibilityLabel("Add Issue Articles to List")
+                .accessibilityIdentifier("issue_add_articles_to_list")
 
                 Menu {
+                    Button {
+                        showingPickIssueArticles = true
+                    } label: {
+                        Label("Add Articles to List…", systemImage: "list.bullet.rectangle.portrait")
+                    }
+
+                    Divider()
+
                     if isSFPLIssue {
                         Button {
                             pullViaSFPL(forceRedownload: false)
@@ -242,6 +388,16 @@ struct IssuePlaylistView: View {
                             } label: {
                                 Label("Sign Into \(issue.publication?.name ?? "Publication")", systemImage: "key")
                             }
+                        }
+
+                        if isAsterisk, let pub = issue.publication {
+                            Divider()
+                            Button {
+                                loadAllAsteriskBackIssues(for: pub)
+                            } label: {
+                                Label("Load All Back Issues", systemImage: "books.vertical")
+                            }
+                            .disabled(isLoadingBackIssues)
                         }
                     }
 
@@ -327,7 +483,7 @@ struct IssuePlaylistView: View {
 
     // MARK: - Borderless Article Row (matching Celine's NYRB Issue Playlist)
 
-    private func playlistArticleRow(_ article: Article) -> some View {
+    private func playlistArticleRow(_ article: Article, lists: [ReadingList]) -> some View {
         HStack(alignment: .top, spacing: 14) {
             // Square thumbnail with read checkmark overlay & book badge
             ZStack(alignment: .bottomTrailing) {
@@ -377,29 +533,36 @@ struct IssuePlaylistView: View {
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
 
-                HStack(spacing: 4) {
-                    if !article.author.isEmpty {
-                        Text(article.author)
+                let authorDateLine: String = {
+                    let dateStr = article.publishedAt.map { DateFormatters.shortDate.string(from: $0) } ?? ""
+                    if !article.author.isEmpty && !dateStr.isEmpty {
+                        return "\(article.author), \(dateStr)"
                     }
-                    if let pubDate = article.publishedAt {
-                        if !article.author.isEmpty { Text(",") }
-                        Text(DateFormatters.shortDate.string(from: pubDate))
-                    }
+                    return !article.author.isEmpty ? article.author : dateStr
+                }()
+                if !authorDateLine.isEmpty {
+                    Text(authorDateLine)
+                        .font(.system(size: 14))
+                        .foregroundStyle(AppTheme.secondaryInk)
+                        .lineLimit(1)
                 }
-                .font(.system(size: 14))
-                .foregroundStyle(AppTheme.secondaryInk)
-                .lineLimit(1)
 
                 FormattedSourceURLLine(urlString: article.url)
 
-                if !article.quotes.isEmpty {
-                    HStack(spacing: 5) {
-                        Image(systemName: "quote.opening")
-                            .font(.system(size: 10))
-                        Text("\(article.quotes.count) quote\(article.quotes.count == 1 ? "" : "s")")
-                            .font(.system(size: 13))
+                if !article.quotes.isEmpty || !lists.isEmpty {
+                    HStack(spacing: 10) {
+                        ArticleListMembershipBadge(lists: lists)
+
+                        if !article.quotes.isEmpty {
+                            HStack(spacing: 5) {
+                                Image(systemName: "quote.opening")
+                                    .font(.system(size: 10))
+                                Text("\(article.quotes.count) quote\(article.quotes.count == 1 ? "" : "s")")
+                                    .font(.system(size: 13))
+                            }
+                            .foregroundStyle(AppTheme.primaryInk.opacity(0.72))
+                        }
                     }
-                    .foregroundStyle(AppTheme.primaryInk.opacity(0.72))
                     .padding(.top, 4)
                 }
             }
@@ -407,6 +570,29 @@ struct IssuePlaylistView: View {
             Spacer(minLength: 0)
         }
         .contentShape(Rectangle())
+    }
+
+    private func showListToast(article: Article, outcome: ReadingListManager.QuickToggleOutcome) {
+        toastDismissTask?.cancel()
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) {
+            listToast = ListQuickActionToast(article: article, outcome: outcome)
+        }
+        toastDismissTask = Task {
+            try? await Task.sleep(nanoseconds: 3_400_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    listToast = nil
+                }
+            }
+        }
+    }
+
+    private func dismissListToast() {
+        toastDismissTask?.cancel()
+        withAnimation(.easeInOut(duration: 0.18)) {
+            listToast = nil
+        }
     }
 
     private func toggleRead(_ article: Article) {
@@ -429,5 +615,16 @@ struct IssuePlaylistView: View {
         }
         let targetName = issue.publication?.name ?? "The New Yorker"
         flipsterImporter.startPull(magazineName: targetName, forceRedownload: forceRedownload, in: modelContext)
+    }
+
+    private func loadAllAsteriskBackIssues(for publication: Publication) {
+        guard !isLoadingBackIssues else { return }
+        isLoadingBackIssues = true
+        Task {
+            await FeedService.shared.loadAllAsteriskBackIssues(for: publication, in: modelContext)
+            await MainActor.run {
+                isLoadingBackIssues = false
+            }
+        }
     }
 }

@@ -6,6 +6,7 @@ import SwiftUI
 struct LibraryView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \Article.savedAt, order: .reverse) private var allArticles: [Article]
+    @Query(sort: \ReadingList.updatedAt, order: .reverse) private var readingLists: [ReadingList]
 
     enum LibraryFilter: String, CaseIterable {
         case all = "All"
@@ -18,6 +19,10 @@ struct LibraryView: View {
     @State private var searchText = ""
     @State private var showingSearch = false
     @State private var showingAccountsHub = false
+    @State private var addToListArticle: Article?
+    @State private var editingNoteArticle: Article?
+    @State private var listToast: ListQuickActionToast?
+    @State private var toastDismissTask: Task<Void, Never>?
 
     private var libraryArticles: [Article] {
         allArticles.filter { $0.isSaved || $0.isInProgress || $0.isRead || $0.isAvailableOffline }
@@ -46,83 +51,145 @@ struct LibraryView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 18) {
-                    headerRow
+            ZStack(alignment: .bottom) {
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 18) {
+                        headerRow
 
-                    if showingSearch {
-                        searchField
-                    }
+                        if showingSearch {
+                            searchField
+                        }
 
-                    filterPills
+                        filterPills
 
-                    if filteredArticles.isEmpty {
-                        emptyLibraryView
-                    } else {
-                        LazyVStack(spacing: 16) {
-                            ForEach(filteredArticles) { article in
-                                NavigationLink {
-                                    ArticleReaderView(
-                                        article: article,
-                                        queue: filteredArticles,
-                                        queueName: "Your library"
-                                    )
-                                } label: {
-                                    libraryRow(article)
-                                }
-                                .buttonStyle(.plain)
-                                .contextMenu {
-                                    Button {
-                                        article.isRead.toggle()
-                                        if article.isRead {
-                                            article.readProgress = 1.0
-                                            DiaryManager.recordArticleSaved(article, in: modelContext)
+                        if filteredArticles.isEmpty {
+                            emptyLibraryView
+                        } else {
+                            LazyVStack(spacing: 16) {
+                                ForEach(filteredArticles) { article in
+                                    let articleLists = ReadingListManager.listsContaining(article.id, in: readingLists)
+                                    let isInToRead = articleLists.contains(where: \.isDefaultToRead)
+
+                                    HStack(alignment: .top, spacing: 6) {
+                                        NavigationLink {
+                                            ArticleReaderView(
+                                                article: article,
+                                                queue: filteredArticles,
+                                                queueName: "Your library"
+                                            )
+                                        } label: {
+                                            libraryRow(article, lists: articleLists)
                                         }
-                                        try? modelContext.save()
-                                    } label: {
-                                        Label(
-                                            article.isRead ? "Mark Unread" : "Mark Finished",
-                                            systemImage: article.isRead ? "circle" : "checkmark.circle.fill"
+                                        .buttonStyle(.plain)
+
+                                        ArticleQuickListButton(
+                                            article: article,
+                                            lists: readingLists,
+                                            style: .row,
+                                            onQuickToggled: { outcome in
+                                                showListToast(article: article, outcome: outcome)
+                                            },
+                                            onOpenListPicker: {
+                                                addToListArticle = article
+                                            }
                                         )
+                                        .padding(.top, 2)
                                     }
-
-                                    if article.isAvailableOffline {
-                                        Button(role: .destructive) {
-                                            OfflineDownloader.shared.deleteOfflineCache(for: article, in: modelContext)
-                                        } label: {
-                                            Label("Remove Offline Copy", systemImage: "trash")
-                                        }
-                                    } else {
+                                    .contextMenu {
                                         Button {
-                                            OfflineDownloader.shared.enqueue(articles: [article], in: modelContext)
+                                            let outcome = ReadingListManager.toggleToRead(for: article, in: modelContext)
+                                            showListToast(article: article, outcome: outcome)
                                         } label: {
-                                            Label("Download Offline", systemImage: "arrow.down.circle")
+                                            Label(
+                                                isInToRead ? "Remove from \"To read\"" : "Add to \"To read\"",
+                                                systemImage: isInToRead ? "bookmark.slash" : "bookmark"
+                                            )
                                         }
-                                    }
 
-                                    Divider()
+                                        Button {
+                                            addToListArticle = article
+                                        } label: {
+                                            Label("Add to List…", systemImage: "list.bullet.rectangle.portrait")
+                                        }
 
-                                    Button(role: .destructive) {
-                                        article.isSaved = false
-                                        article.readProgress = 0
-                                        article.lastOpenedAt = nil
-                                        try? modelContext.save()
-                                    } label: {
-                                        Label("Remove from Library", systemImage: "bookmark.slash")
+                                        Button {
+                                            editingNoteArticle = article
+                                        } label: {
+                                            Label(
+                                                (article.userNote?.isEmpty == false) ? "Edit Note" : "Add Note",
+                                                systemImage: "note.text"
+                                            )
+                                        }
+
+                                        Divider()
+
+                                        Button {
+                                            article.isRead.toggle()
+                                            if article.isRead {
+                                                article.readProgress = 1.0
+                                                DiaryManager.recordArticleSaved(article, in: modelContext)
+                                            }
+                                            try? modelContext.save()
+                                        } label: {
+                                            Label(
+                                                article.isRead ? "Mark Unread" : "Mark Finished",
+                                                systemImage: article.isRead ? "circle" : "checkmark.circle.fill"
+                                            )
+                                        }
+
+                                        if article.isAvailableOffline {
+                                            Button(role: .destructive) {
+                                                OfflineDownloader.shared.deleteOfflineCache(for: article, in: modelContext)
+                                            } label: {
+                                                Label("Remove Offline Copy", systemImage: "trash")
+                                            }
+                                        } else {
+                                            Button {
+                                                OfflineDownloader.shared.enqueue(articles: [article], in: modelContext)
+                                            } label: {
+                                                Label("Download Offline", systemImage: "arrow.down.circle")
+                                            }
+                                        }
+
+                                        Divider()
+
+                                        Button(role: .destructive) {
+                                            article.isSaved = false
+                                            article.readProgress = 0
+                                            article.lastOpenedAt = nil
+                                            try? modelContext.save()
+                                        } label: {
+                                            Label("Remove from Library", systemImage: "bookmark.slash")
+                                        }
                                     }
                                 }
                             }
+                            .padding(.horizontal, 20)
                         }
-                        .padding(.horizontal, 20)
                     }
+                    .padding(.top, 8)
+                    .padding(.bottom, 108)
                 }
-                .padding(.top, 8)
-                .padding(.bottom, 108)
+                .background(AppTheme.paperBackground.ignoresSafeArea())
+
+                if let toast = listToast {
+                    ListActionToastBanner(toast: toast) {
+                        dismissListToast()
+                        addToListArticle = toast.article
+                    }
+                    .padding(.bottom, 92)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
             }
-            .background(AppTheme.paperBackground.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
             .sheet(isPresented: $showingAccountsHub) {
                 AccountConnectionsView()
+            }
+            .sheet(item: $addToListArticle) { article in
+                AddToListSheet(article: article)
+            }
+            .sheet(item: $editingNoteArticle) { article in
+                EditArticleNoteSheet(article: article)
             }
         }
     }
@@ -196,7 +263,7 @@ struct LibraryView: View {
         }
     }
 
-    private func libraryRow(_ article: Article) -> some View {
+    private func libraryRow(_ article: Article, lists: [ReadingList]) -> some View {
         HStack(alignment: .top, spacing: 14) {
             ZStack {
                 MontaigneCoverImage(urlString: article.coverImageURL ?? article.issue?.coverImageURL) {
@@ -247,6 +314,7 @@ struct LibraryView: View {
                 FormattedSourceURLLine(urlString: article.url)
 
                 HStack(spacing: 10) {
+                    ArticleListMembershipBadge(lists: lists)
                     if !article.quotes.isEmpty {
                         Label("\(article.quotes.count) quote\(article.quotes.count == 1 ? "" : "s")", systemImage: "quote.opening")
                     }
@@ -257,6 +325,19 @@ struct LibraryView: View {
                 .font(.caption2)
                 .foregroundStyle(AppTheme.secondaryInk)
                 .padding(.top, 2)
+
+                if let note = article.userNote?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !note.isEmpty {
+                    Text(note)
+                        .font(.system(size: 13))
+                        .foregroundStyle(AppTheme.primaryInk.opacity(0.82))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(AppTheme.subtleSurface)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                        .padding(.top, 4)
+                }
             }
 
             Spacer(minLength: 0)
@@ -280,5 +361,28 @@ struct LibraryView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.top, 72)
+    }
+
+    private func showListToast(article: Article, outcome: ReadingListManager.QuickToggleOutcome) {
+        toastDismissTask?.cancel()
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) {
+            listToast = ListQuickActionToast(article: article, outcome: outcome)
+        }
+        toastDismissTask = Task {
+            try? await Task.sleep(nanoseconds: 3_400_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    listToast = nil
+                }
+            }
+        }
+    }
+
+    private func dismissListToast() {
+        toastDismissTask?.cancel()
+        withAnimation(.easeInOut(duration: 0.18)) {
+            listToast = nil
+        }
     }
 }

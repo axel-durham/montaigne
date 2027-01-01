@@ -393,12 +393,24 @@ struct FannedIssueCoverStack: View {
     }
 }
 
-/// Renders a clean formatted URL line like `nybooks.com` (medium dark) + `/articles/2026/...` (muted)
+/// Renders a clean formatted URL line like `nybooks.com` (medium dark) + `/articles/2026/...` (muted),
+/// or a clean `SFPL · p. 14` badge for offline Flipster magazine articles.
 struct FormattedSourceURLLine: View {
     let urlString: String?
 
     var body: some View {
-        if let parts = DateFormatters.shortDisplayURL(urlString) {
+        if let raw = urlString,
+           (raw.lowercased().contains("ezproxy.sfpl.org") || raw.lowercased().hasPrefix("sfpl://")) {
+            let page = FlipsterImportService.startPageNumber(from: raw)
+            (
+                Text("SFPL Magazine")
+                    .foregroundStyle(AppTheme.primaryInk.opacity(0.75))
+                + Text(" · p. \(page)")
+                    .foregroundStyle(AppTheme.secondaryInk.opacity(0.75))
+            )
+            .font(.caption)
+            .lineLimit(1)
+        } else if let parts = DateFormatters.shortDisplayURL(urlString) {
             (
                 Text(parts.host)
                     .foregroundStyle(AppTheme.primaryInk.opacity(0.75))
@@ -409,5 +421,53 @@ struct FormattedSourceURLLine: View {
             .lineLimit(1)
             .truncationMode(.tail)
         }
+    }
+}
+
+// MARK: - Reliable Left-to-Right Swipe Back (Even with Hidden Navigation Bars on iOS 17–27)
+
+private struct SwipeBackModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .background(InteractivePopGestureEnabler())
+    }
+}
+
+private struct InteractivePopGestureEnabler: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> EnablerVC {
+        EnablerVC()
+    }
+
+    func updateUIViewController(_ uiViewController: EnablerVC, context: Context) {
+        uiViewController.enablePopGesture()
+    }
+
+    final class EnablerVC: UIViewController {
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            enablePopGesture()
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            enablePopGesture()
+        }
+
+        func enablePopGesture() {
+            guard let nav = navigationController else { return }
+            nav.interactivePopGestureRecognizer?.isEnabled = true
+            nav.interactivePopGestureRecognizer?.delegate = nav
+            if nav.responds(to: Selector(("interactiveContentPopGestureRecognizer"))),
+               let contentPop = nav.value(forKey: "interactiveContentPopGestureRecognizer") as? UIGestureRecognizer {
+                contentPop.isEnabled = true
+                contentPop.delegate = nav
+            }
+        }
+    }
+}
+
+extension View {
+    func enableSwipeBack() -> some View {
+        modifier(SwipeBackModifier())
     }
 }

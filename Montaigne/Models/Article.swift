@@ -29,6 +29,7 @@ final class Article {
     var isSaved: Bool
     var orderInIssue: Int
     var estimatedMinutes: Int
+    var userNote: String?
 
     // Offline cache payload
     var offlineStateRaw: String
@@ -73,6 +74,7 @@ final class Article {
         isSaved: Bool = false,
         orderInIssue: Int = 0,
         estimatedMinutes: Int = 8,
+        userNote: String? = nil,
         offlineState: OfflineDownloadState = .notDownloaded,
         cachedReaderHTML: String? = nil,
         cachedPlainText: String? = nil,
@@ -95,6 +97,7 @@ final class Article {
         self.isSaved = isSaved
         self.orderInIssue = orderInIssue
         self.estimatedMinutes = estimatedMinutes
+        self.userNote = userNote
         self.offlineStateRaw = offlineState.rawValue
         self.cachedReaderHTML = cachedReaderHTML
         self.cachedPlainText = cachedPlainText

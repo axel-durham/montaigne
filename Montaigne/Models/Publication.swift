@@ -26,6 +26,8 @@ final class Publication {
     var lastRefreshedAt: Date?
     var hasUnviewedIssue: Bool
     var sortOrder: Int
+    var isPinned: Bool?
+    var substackHandle: String?
 
     @Relationship(deleteRule: .cascade, inverse: \IssuePlaylist.publication)
     var issues: [IssuePlaylist]
@@ -35,8 +37,33 @@ final class Publication {
         set { categoryRaw = newValue.rawValue }
     }
 
+    var pinned: Bool {
+        get { isPinned ?? false }
+        set { isPinned = newValue }
+    }
+
+    var latestIssue: IssuePlaylist? {
+        let sorted = issues.sorted { $0.publishedAt > $1.publishedAt }
+        return sorted.first { !$0.articles.isEmpty } ?? sorted.first
+    }
+
+    var unreadArticleCount: Int {
+        latestIssue?.articles.filter { !$0.isRead }.count ?? 0
+    }
+
+    var latestContentDate: Date {
+        if let latestArtDate = latestIssue?.articles.compactMap(\.publishedAt).max() {
+            return latestArtDate
+        }
+        return latestIssue?.publishedAt ?? .distantPast
+    }
+
+    var isNewMagazineIssue: Bool {
+        category != .substack && hasUnviewedIssue && unreadArticleCount > 0
+    }
+
     /// Best available avatar URL for the publication: prefers the publication's own logo
-    /// (from Substack API or RSS `<image><url>`), falling back to a crisp 128px favicon.
+    /// (from Substack API, writer profile photo, or RSS `<image><url>`), falling back to a crisp 128px favicon.
     var resolvedAvatarURL: URL? {
         if let logo = logoImageURL, !logo.isEmpty,
            !logo.lowercased().contains("nyt_logo_rss"),
@@ -62,7 +89,9 @@ final class Publication {
         logoImageURL: String? = nil,
         requiresSubscription: Bool = false,
         hasUnviewedIssue: Bool = true,
-        sortOrder: Int = 0
+        sortOrder: Int = 0,
+        isPinned: Bool? = nil,
+        substackHandle: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -77,6 +106,8 @@ final class Publication {
         self.requiresSubscription = requiresSubscription
         self.hasUnviewedIssue = hasUnviewedIssue
         self.sortOrder = sortOrder
+        self.isPinned = isPinned
+        self.substackHandle = substackHandle
         self.issues = []
     }
 }

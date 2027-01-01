@@ -1,3 +1,5 @@
+import ImageIO
+import PDFKit
 import SwiftData
 import SwiftUI
 import WebKit
@@ -13,6 +15,7 @@ import WebKit
 struct ArticleReaderView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
+    @Query(sort: \ReadingList.updatedAt, order: .reverse) private var readingLists: [ReadingList]
 
     private let queue: [Article]
     private let queueName: String
@@ -30,18 +33,42 @@ struct ArticleReaderView: View {
         case compact
     }
 
+    private struct ReaderBlock: Identifiable, Equatable {
+        let id: Int
+        let rawText: String
+        let figureURL: String?
+        let figureCaption: String?
+
+        var isFigure: Bool { figureURL != nil }
+    }
+
     @Namespace private var toolbarNS
 
     @State private var useWebView: Bool = false
+    @State private var hasActivatedWebView: Bool = false
+    @State private var userExplicitlyChoseWeb: Bool = false
     @State private var fontSize: CGFloat = 18
     @State private var selectedWebQuote: String = ""
     @State private var activeQuoteDraft: QuoteDraft?
     @State private var showingArticleQuotes = false
     @State private var liveWebView: WKWebView?
+    @State private var pdfBridge = LocalPDFSyncBridge()
     @State private var toastMessage: String?
-    @State private var didRestoreReaderScroll = false
     @State private var toolbarMode: ToolbarMode = .expanded
-    @State private var lastScrollRatio: Double = 0
+    @State private var syncController = ReaderSyncController()
+    @State private var readerSyncRequest: ReadingSyncRequest?
+    @State private var webSyncRequest: ReadingSyncRequest?
+    @State private var parsedBlocks: [ReaderBlock] = []
+    @State private var showingAddToList = false
+    @State private var showingEditNote = false
+    @State private var listToast: ListQuickActionToast?
+    @State private var listToastDismissTask: Task<Void, Never>?
+
+    private static let readerTopAnchorID = -1
+
+    private var isShowingWebView: Bool {
+        useWebView || !currentArticle.isAvailableOffline
+    }
 
     init(article: Article, queue: [Article] = [], queueName: String = "Your library") {
         _currentArticle = State(initialValue: article)
@@ -56,8 +83,16 @@ struct ArticleReaderView: View {
     private var canStepPrevious: Bool { currentIndex > 0 }
     private var canStepNext: Bool { currentIndex + 1 < queue.count }
 
+    private var cachedSFPLPDFURL: URL? {
+        FlipsterImportService.cachedPDFURL(for: currentArticle)
+    }
+
     private var displayDomain: String {
-        DateFormatters.shortDisplayURL(currentArticle.url)?.host ?? currentArticle.publicationName
+        if cachedSFPLPDFURL != nil {
+            let p = FlipsterImportService.startPageNumber(from: currentArticle.url)
+            return "\(currentArticle.publicationName) · p. \(p)"
+        }
+        return DateFormatters.shortDisplayURL(currentArticle.url)?.host ?? currentArticle.publicationName
     }
 
     var body: some View {
@@ -68,14 +103,25 @@ struct ArticleReaderView: View {
                 .animation(.easeInOut(duration: 0.4), value: currentArticle.keyColorHex)
 
             // Framed crisp white reading sheet
+            // Keeps Reader & (once opened) Web/PDF warm in a ZStack so switching back and forth
+            // is instant, preserves scroll/DOM state, and syncs cleanly to the exact reading spot.
             VStack(spacing: 0) {
-                Group {
-                    if useWebView || !currentArticle.isAvailableOffline {
-                        webReaderBody
-                    } else {
+                ZStack {
+                    if currentArticle.isAvailableOffline {
                         cleanReaderBody
+                            .opacity(isShowingWebView ? 0 : 1)
+                            .allowsHitTesting(!isShowingWebView)
+                            .accessibilityHidden(isShowingWebView)
+                    }
+
+                    if hasActivatedWebView || isShowingWebView {
+                        webReaderBody
+                            .opacity(isShowingWebView ? 1 : 0)
+                            .allowsHitTesting(isShowingWebView)
+                            .accessibilityHidden(!isShowingWebView)
                     }
                 }
+                .id(currentArticle.id)
             }
             .background(AppTheme.cardSurface)
             .clipShape(UnevenRoundedRectangle(topLeadingRadius: 22, bottomLeadingRadius: 0, bottomTrailingRadius: 0, topTrailingRadius: 22))
@@ -83,7 +129,7 @@ struct ArticleReaderView: View {
             .padding(.top, 6)
             .ignoresSafeArea(edges: .bottom)
 
-            // Floating top back pill (hidden while deeply scrolled in compact mode)
+            // Floating top back + one-tap "To read" pill (hidden while deeply scrolled in compact mode)
             if toolbarMode != .compact {
                 VStack {
                     HStack {
@@ -91,6 +137,17 @@ struct ArticleReaderView: View {
                             dismiss()
                         }
                         Spacer()
+                        ArticleQuickListButton(
+                            article: currentArticle,
+                            lists: readingLists,
+                            style: .glassCircle(size: 38),
+                            onQuickToggled: { outcome in
+                                showListToast(article: currentArticle, outcome: outcome)
+                            },
+                            onOpenListPicker: {
+                                showingAddToList = true
+                            }
+                        )
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 14)
@@ -127,8 +184,15 @@ struct ArticleReaderView: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
-            // Subtle feedback toast
-            if let toastMessage {
+            // Subtle feedback toast (interactive list toast takes precedence over plain toast)
+            if let listToast {
+                ListActionToastBanner(toast: listToast) {
+                    dismissListToast()
+                    showingAddToList = true
+                }
+                .padding(.bottom, 86)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else if let toastMessage {
                 Text(toastMessage)
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(AppTheme.primaryInk)
@@ -146,18 +210,23 @@ struct ArticleReaderView: View {
                 .padding(.bottom, 16)
         }
         .toolbar(.hidden, for: .navigationBar)
+        .enableSwipeBack()
         .onAppear {
             MontaigneChromeState.shared.isTabBarHidden = true
             prepareCurrentArticle()
         }
         .onDisappear {
             MontaigneChromeState.shared.isTabBarHidden = false
-            try? modelContext.save()
+            persistCurrentPosition(for: currentArticle)
         }
         .onChange(of: currentArticle.id) { _, _ in
-            didRestoreReaderScroll = false
             selectedWebQuote = ""
+            liveWebView = nil
+            pdfBridge.reset()
             prepareCurrentArticle()
+        }
+        .onChange(of: currentArticle.cachedPlainText) { _, newValue in
+            rebuildParsedBlocks(from: newValue)
         }
         .sheet(item: $activeQuoteDraft) { draft in
             QuoteComposerSheet(
@@ -178,6 +247,12 @@ struct ArticleReaderView: View {
                     }
                 }
             )
+        }
+        .sheet(isPresented: $showingAddToList) {
+            AddToListSheet(article: currentArticle)
+        }
+        .sheet(isPresented: $showingEditNote) {
+            EditArticleNoteSheet(article: currentArticle)
         }
     }
 
@@ -318,6 +393,7 @@ struct ArticleReaderView: View {
                         HStack(spacing: 14) {
                             Button {
                                 if canStepPrevious {
+                                    persistCurrentPosition(for: currentArticle)
                                     withAnimation(.easeInOut(duration: 0.2)) {
                                         currentArticle = queue[currentIndex - 1]
                                     }
@@ -332,6 +408,7 @@ struct ArticleReaderView: View {
 
                             Button {
                                 if canStepNext {
+                                    persistCurrentPosition(for: currentArticle)
                                     withAnimation(.easeInOut(duration: 0.2)) {
                                         currentArticle = queue[currentIndex + 1]
                                     }
@@ -383,13 +460,44 @@ struct ArticleReaderView: View {
     }
 
     private var moreOptionsMenu: some View {
-        Menu {
+        let articleLists = ReadingListManager.listsContaining(currentArticle.id, in: readingLists)
+        let isInToRead = articleLists.contains(where: \.isDefaultToRead)
+
+        return Menu {
+            Button {
+                let outcome = ReadingListManager.toggleToRead(for: currentArticle, in: modelContext)
+                showListToast(article: currentArticle, outcome: outcome)
+            } label: {
+                Label(
+                    isInToRead ? "Remove from \"To read\"" : "Add to \"To read\"",
+                    systemImage: isInToRead ? "bookmark.slash" : "bookmark.fill"
+                )
+            }
+
+            Button {
+                showingAddToList = true
+            } label: {
+                Label(
+                    articleLists.isEmpty ? "Add to List…" : "Lists (\(articleLists.count))…",
+                    systemImage: "list.bullet.rectangle.portrait"
+                )
+            }
+
             Button {
                 toggleSaved()
             } label: {
                 Label(
                     currentArticle.isSaved ? "Saved in Library" : "Save to Library & Diary",
-                    systemImage: currentArticle.isSaved ? "bookmark.fill" : "bookmark"
+                    systemImage: currentArticle.isSaved ? "book.fill" : "book"
+                )
+            }
+
+            Button {
+                showingEditNote = true
+            } label: {
+                Label(
+                    (currentArticle.userNote?.isEmpty == false) ? "Edit Link Note" : "Add Link Note",
+                    systemImage: "note.text"
                 )
             }
 
@@ -454,9 +562,7 @@ struct ArticleReaderView: View {
     // MARK: - Clean Offline Reader
 
     private var cleanReaderBody: some View {
-        let paragraphs = (currentArticle.cachedPlainText ?? "")
-            .components(separatedBy: "\n\n")
-            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        let blocks = parsedBlocks
 
         return ScrollViewReader { proxy in
             ScrollView(showsIndicators: false) {
@@ -487,8 +593,12 @@ struct ArticleReaderView: View {
                         .foregroundStyle(AppTheme.secondaryInk)
                     }
                     .padding(.top, 52)
+                    .id(Self.readerTopAnchorID)
 
-                    if let coverURL = currentArticle.coverImageURL, !coverURL.isEmpty {
+                    // For SFPL magazine issues, skip repeating the issue front cover at the top of every article
+                    // (each article displays its own cropped inline figures, and the issue cover lives in the bottom switcher pill).
+                    let isRedundantIssueCover = FlipsterImportService.isSFPLArticle(currentArticle)
+                    if !isRedundantIssueCover, let coverURL = currentArticle.coverImageURL, !coverURL.isEmpty {
                         MontaigneCoverImage(urlString: coverURL) {
                             EmptyView()
                         }
@@ -505,18 +615,29 @@ struct ArticleReaderView: View {
                         .clipShape(Capsule())
 
                     LazyVStack(alignment: .leading, spacing: 20) {
-                        ForEach(Array(paragraphs.enumerated()), id: \.offset) { index, paragraph in
-                            readerParagraphView(paragraph)
+                        ForEach(blocks) { block in
+                            readerBlockView(block)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .contentShape(Rectangle())
-                                .id(index)
+                                .id(block.id)
+                                .background(
+                                    GeometryReader { geo in
+                                        let f = geo.frame(in: .named("readerScroll"))
+                                        Color.clear.preference(
+                                            key: VisibleReaderBlocksKey.self,
+                                            value: [
+                                                block.id: ReaderBlockFrame(
+                                                    minY: Int(f.minY.rounded()),
+                                                    maxY: Int(f.maxY.rounded())
+                                                )
+                                            ]
+                                        )
+                                    }
+                                )
                                 .onTapGesture {
-                                    activeQuoteDraft = QuoteDraft(text: paragraph)
-                                }
-                                .onAppear {
-                                    guard didRestoreReaderScroll, paragraphs.count > 1 else { return }
-                                    let ratio = Double(index + 1) / Double(paragraphs.count)
-                                    handleScrollRatioChange(ratio)
+                                    if !block.isFigure {
+                                        activeQuoteDraft = QuoteDraft(text: block.rawText)
+                                    }
                                 }
                         }
 
@@ -538,8 +659,8 @@ struct ArticleReaderView: View {
                         }
                         .padding(.bottom, 108)
                         .onAppear {
-                            guard didRestoreReaderScroll else { return }
-                            if paragraphs.count >= 4 {
+                            guard !isShowingWebView, !syncController.isRestoringReaderScroll else { return }
+                            if blocks.count >= 4 {
                                 currentArticle.readProgress = 1.0
                                 currentArticle.isRead = true
                             }
@@ -547,6 +668,19 @@ struct ArticleReaderView: View {
                     }
                 }
                 .padding(.horizontal, 24)
+            }
+            .coordinateSpace(name: "readerScroll")
+            .background(
+                GeometryReader { geo in
+                    Color.clear
+                        .onAppear { syncController.viewportHeight = max(240, geo.size.height) }
+                        .onChange(of: geo.size.height) { _, newHeight in
+                            syncController.viewportHeight = max(240, newHeight)
+                        }
+                }
+            )
+            .onPreferenceChange(VisibleReaderBlocksKey.self) { frames in
+                handleReaderVisibleFrames(frames)
             }
             .simultaneousGesture(
                 TapGesture().onEnded {
@@ -558,29 +692,206 @@ struct ArticleReaderView: View {
                 }
             )
             .onAppear {
-                guard !didRestoreReaderScroll else { return }
-                let savedProgress = currentArticle.readProgress
-                if !currentArticle.isRead && savedProgress > 0.10 && paragraphs.count > 2 {
-                    let targetIndex = min(
-                        paragraphs.count - 1,
-                        max(0, Int((savedProgress * Double(paragraphs.count)).rounded(.down)) - 1)
-                    )
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-                        proxy.scrollTo(targetIndex, anchor: .top)
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                            didRestoreReaderScroll = true
-                        }
+                if let req = readerSyncRequest,
+                   req.id != syncController.lastAppliedReaderSyncID,
+                   !blocks.isEmpty {
+                    syncController.lastAppliedReaderSyncID = req.id
+                    restoreReaderScroll(to: req.anchor, proxy: proxy)
+                }
+            }
+            .onChange(of: readerSyncRequest?.id) { _, _ in
+                guard let req = readerSyncRequest,
+                      req.id != syncController.lastAppliedReaderSyncID,
+                      !blocks.isEmpty else { return }
+                syncController.lastAppliedReaderSyncID = req.id
+                restoreReaderScroll(to: req.anchor, proxy: proxy)
+            }
+            .onChange(of: blocks.count) { _, newCount in
+                guard newCount > 0,
+                      let req = readerSyncRequest,
+                      req.id != syncController.lastAppliedReaderSyncID else { return }
+                syncController.lastAppliedReaderSyncID = req.id
+                restoreReaderScroll(to: req.anchor, proxy: proxy)
+            }
+        }
+    }
+
+    private func handleReaderVisibleFrames(_ frames: [Int: ReaderBlockFrame]) {
+        syncController.lastMeasuredFrames = frames
+        guard !isShowingWebView, !syncController.isRestoringReaderScroll, !parsedBlocks.isEmpty else {
+            return
+        }
+
+        let readingLine = min(115, max(64, Int((syncController.viewportHeight * 0.12).rounded())))
+
+        // If the very first block is still well below the reading line, the masthead is filling the top
+        if let firstFrame = frames[0], firstFrame.minY > readingLine + 56 {
+            recordLiveAnchor(.top, fromReader: true)
+            return
+        }
+
+        let sorted = frames.sorted { $0.key < $1.key }
+        var chosen: (id: Int, frame: ReaderBlockFrame)?
+
+        for (id, frame) in sorted {
+            if frame.minY <= readingLine && frame.maxY >= readingLine {
+                chosen = (id, frame)
+                break
+            }
+            if frame.minY > readingLine {
+                chosen = (id, frame)
+                break
+            }
+        }
+        if chosen == nil, let last = sorted.last {
+            chosen = (last.key, last.value)
+        }
+        guard let selected = chosen, parsedBlocks.indices.contains(selected.id) else { return }
+
+        let blockHeight = max(1, selected.frame.maxY - selected.frame.minY)
+        let intra = min(1.0, max(0.0, Double(readingLine - selected.frame.minY) / Double(blockHeight)))
+        let snippets = extractReaderSnippets(around: selected.id)
+        let ratio = ReadingAnchorMatcher.weightedRatio(
+            blockIndex: selected.id,
+            intraBlockFraction: intra,
+            weights: syncController.blockWeights
+        )
+
+        let anchor = ReadingAnchor(
+            ratio: ratio,
+            anchorText: snippets.primary,
+            secondaryAnchorText: snippets.secondary,
+            intraBlockFraction: intra,
+            readerBlockIndex: selected.id,
+            atTop: false
+        )
+        recordLiveAnchor(anchor, fromReader: true)
+    }
+
+    private func extractReaderSnippets(around index: Int) -> (primary: String?, secondary: String?) {
+        guard parsedBlocks.indices.contains(index) else { return (nil, nil) }
+
+        func textForBlock(_ idx: Int) -> String? {
+            guard parsedBlocks.indices.contains(idx) else { return nil }
+            let block = parsedBlocks[idx]
+            if block.isFigure {
+                let cap = block.figureCaption?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                return cap.count >= 18 ? String(cap.prefix(240)) : nil
+            }
+            let trimmed = block.rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : String(trimmed.prefix(280))
+        }
+
+        func nearestTextBlock(startingAt start: Int, step: Int) -> (Int, String)? {
+            var cursor = start
+            while parsedBlocks.indices.contains(cursor) {
+                if !parsedBlocks[cursor].isFigure, let t = textForBlock(cursor), t.count >= 12 {
+                    return (cursor, t)
+                }
+                cursor += step
+            }
+            return nil
+        }
+
+        var primary = textForBlock(index)
+        var primaryIdx = index
+        if primary == nil {
+            if let next = nearestTextBlock(startingAt: index + 1, step: 1) {
+                primaryIdx = next.0
+                primary = next.1
+            } else if let prev = nearestTextBlock(startingAt: index - 1, step: -1) {
+                primaryIdx = prev.0
+                primary = prev.1
+            }
+        }
+
+        var secondary: String?
+        if let next = nearestTextBlock(startingAt: primaryIdx + 1, step: 1) {
+            secondary = String(next.1.prefix(200))
+        } else if let prev = nearestTextBlock(startingAt: primaryIdx - 1, step: -1) {
+            secondary = String(prev.1.prefix(200))
+        }
+
+        return (primary, secondary)
+    }
+
+    private func restoreReaderScroll(to anchor: ReadingAnchor, proxy: ScrollViewProxy) {
+        guard !parsedBlocks.isEmpty else { return }
+
+        let token = syncController.beginReaderRestore()
+        let candidates = parsedBlocks.map {
+            ReadingAnchorMatcher.BlockCandidate(
+                id: $0.id,
+                rawText: $0.rawText,
+                isFigure: $0.isFigure,
+                figureCaption: $0.figureCaption
+            )
+        }
+        let resolved = ReadingAnchorMatcher.resolveReaderTarget(
+            for: anchor,
+            blocks: candidates,
+            weights: syncController.blockWeights
+        )
+        let targetID = resolved?.blockID ?? Self.readerTopAnchorID
+        let anchorPoint: UnitPoint = (resolved == nil) ? .top : UnitPoint(x: 0.5, y: 0.12)
+
+        syncController.toolbarDirectionAnchorRatio = anchor.ratio
+        syncController.lastObservedRatio = anchor.ratio
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
+            guard syncController.isRestoreCurrent(token) else { return }
+            proxy.scrollTo(targetID, anchor: anchorPoint)
+
+            // Second settle pass once LazyVStack has materialized true heights around the target
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                guard syncController.isRestoreCurrent(token) else { return }
+                if let resolvedID = resolved?.blockID {
+                    let expectedY = Int((syncController.viewportHeight * 0.12).rounded())
+                    let measured = syncController.lastMeasuredFrames[resolvedID]
+                    if measured == nil || abs((measured?.minY ?? 0) - expectedY) > 48 {
+                        proxy.scrollTo(resolvedID, anchor: anchorPoint)
                     }
                 } else {
-                    didRestoreReaderScroll = true
+                    proxy.scrollTo(Self.readerTopAnchorID, anchor: .top)
+                }
+
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
+                    syncController.endReaderRestore(token: token)
                 }
             }
         }
     }
 
     @ViewBuilder
-    private func readerParagraphView(_ paragraph: String) -> some View {
-        let trimmed = paragraph.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func readerBlockView(_ block: ReaderBlock) -> some View {
+        if let url = block.figureURL {
+            inlineFigureView(urlString: url, caption: block.figureCaption ?? "")
+        } else {
+            readerTextParagraphView(block.rawText)
+        }
+    }
+
+    @ViewBuilder
+    private func inlineFigureView(urlString: String, caption: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            CachedFigureImageView(urlString: urlString)
+
+            if !caption.isEmpty {
+                Text(caption)
+                    .font(.system(size: 13, weight: .regular))
+                    .italic()
+                    .lineSpacing(3)
+                    .foregroundStyle(AppTheme.secondaryInk)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.vertical, 6)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("reader_inline_figure")
+    }
+
+    @ViewBuilder
+    private func readerTextParagraphView(_ trimmed: String) -> some View {
         let hasLetters = trimmed.unicodeScalars.contains { CharacterSet.letters.contains($0) }
         let isDinkus = trimmed == "♦" || trimmed == "* * *" || trimmed == "✦" || trimmed == "• •" || trimmed == "•" || trimmed == "• • •"
         let isByline = trimmed.hasPrefix("BY ") && trimmed.count <= 52
@@ -635,28 +946,61 @@ struct ArticleReaderView: View {
         }
     }
 
-    // MARK: - Authenticated Web Reader
+    // MARK: - Authenticated Web Reader / Native Offline Magazine PDF View
 
+    private var pdfEndPageHint: Int? {
+        let start = FlipsterImportService.startPageNumber(from: currentArticle.url)
+        let siblings = currentArticle.issue?.sortedArticles ?? queue
+        let nextStarts = siblings
+            .map { FlipsterImportService.startPageNumber(from: $0.url) }
+            .filter { $0 > start }
+        if let nextStart = nextStarts.min() {
+            return nextStart
+        }
+        return nil
+    }
+
+    @ViewBuilder
     private var webReaderBody: some View {
-        Group {
-            if let url = URL(string: currentArticle.url) {
-                AuthenticatedWebView(
-                    url: url,
-                    enableSelectionBridge: true,
-                    initialScrollProgress: currentArticle.isRead ? 0 : currentArticle.readProgress,
-                    onSelectionChanged: { selected in
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            selectedWebQuote = selected.count >= 4 ? selected : ""
-                        }
-                    },
-                    onScrollProgressChanged: { ratio in
-                        handleScrollRatioChange(ratio)
-                    },
-                    onWebViewReady: { wv in
-                        liveWebView = wv
+        if let pdfURL = cachedSFPLPDFURL {
+            LocalMagazinePDFView(
+                pdfURL: pdfURL,
+                startPage: FlipsterImportService.startPageNumber(from: currentArticle.url),
+                endPageHint: pdfEndPageHint,
+                estimatedMinutes: currentArticle.estimatedMinutes,
+                syncRequest: webSyncRequest,
+                bridge: pdfBridge,
+                onSelectionChanged: { selected in
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        selectedWebQuote = selected.count >= 4 ? selected : ""
                     }
-                )
-            }
+                },
+                onAnchorChanged: { anchor in
+                    guard isShowingWebView else { return }
+                    recordLiveAnchor(anchor, fromReader: false)
+                }
+            )
+            .id("\(currentArticle.id)-\(pdfURL.lastPathComponent)")
+        } else if let url = URL(string: currentArticle.url) {
+            AuthenticatedWebView(
+                url: url,
+                enableSelectionBridge: true,
+                allowsBackForwardGestures: false,
+                initialScrollProgress: currentArticle.isRead ? 0 : currentArticle.readProgress,
+                syncRequest: webSyncRequest,
+                onSelectionChanged: { selected in
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        selectedWebQuote = selected.count >= 4 ? selected : ""
+                    }
+                },
+                onAnchorChanged: { anchor in
+                    guard isShowingWebView else { return }
+                    recordLiveAnchor(anchor, fromReader: false)
+                },
+                onWebViewReady: { wv in
+                    liveWebView = wv
+                }
+            )
         }
     }
 
@@ -664,10 +1008,11 @@ struct ArticleReaderView: View {
 
     private func prepareCurrentArticle() {
         currentArticle.lastOpenedAt = Date()
-        useWebView = !currentArticle.isAvailableOffline
-        if currentArticle.readProgress < 0.05 && !currentArticle.isRead {
-            currentArticle.readProgress = 0.08
-        }
+        userExplicitlyChoseWeb = false
+        let startInWeb = !currentArticle.isAvailableOffline
+        useWebView = startInWeb
+        hasActivatedWebView = startInWeb
+
         if let cached = currentArticle.cachedPlainText, cached.contains("&") {
             let decoded = FeedService.decodeHTMLEntities(cached)
             if decoded != cached { currentArticle.cachedPlainText = decoded }
@@ -678,35 +1023,250 @@ struct ArticleReaderView: View {
         if currentArticle.excerpt.contains("&") {
             currentArticle.excerpt = FeedService.decodeHTMLEntities(currentArticle.excerpt)
         }
+        rebuildParsedBlocks(from: currentArticle.cachedPlainText)
+
+        // Determine initial anchor for this session (respecting saved anchor unless finished)
+        let initialAnchor: ReadingAnchor
+        if currentArticle.isRead {
+            initialAnchor = .top
+        } else if let savedAnchor = ReadingPositionStore.shared.load(for: currentArticle.id) {
+            initialAnchor = savedAnchor
+        } else if currentArticle.readProgress > 0.085 {
+            initialAnchor = ReadingAnchor(ratio: currentArticle.readProgress, atTop: false)
+        } else {
+            initialAnchor = .top
+        }
+
+        syncController.resetForNewArticle(
+            initialAnchor: initialAnchor,
+            persistedProgress: currentArticle.readProgress
+        )
+
+        if !initialAnchor.atTop {
+            let req = ReadingSyncRequest(anchor: initialAnchor)
+            if startInWeb {
+                webSyncRequest = req
+                readerSyncRequest = nil
+            } else {
+                readerSyncRequest = req
+                webSyncRequest = nil
+            }
+        } else {
+            readerSyncRequest = nil
+            webSyncRequest = nil
+        }
+
         try? modelContext.save()
+
+        // Asterisk & Empty Set articles are free static HTML — auto-fetch Clean Reader copy instantly
+        if !currentArticle.isAvailableOffline && (
+            FeedService.isAsteriskArticleURL(currentArticle.url)
+                || FeedService.isEmptySetArticleURL(currentArticle.url)
+        ) {
+            let targetID = currentArticle.id
+            let targetURL = currentArticle.url
+            Task {
+                let extracted: FeedService.ExtractedWebArticle?
+                if FeedService.isAsteriskArticleURL(targetURL) {
+                    extracted = await FeedService.fetchAsteriskArticleContent(for: targetURL)
+                } else {
+                    extracted = await FeedService.fetchEmptySetArticleContent(for: targetURL)
+                }
+                guard let extracted else { return }
+                await MainActor.run {
+                    guard currentArticle.id == targetID else { return }
+                    currentArticle.cachedPlainText = extracted.plainText
+                    currentArticle.cachedReaderHTML = extracted.html
+                    currentArticle.downloadedAt = Date()
+                    currentArticle.offlineState = .downloaded
+                    currentArticle.downloadErrorMessage = nil
+                    currentArticle.estimatedMinutes = extracted.estimatedMinutes
+                    if currentArticle.author.isEmpty && !extracted.author.isEmpty {
+                        currentArticle.author = extracted.author
+                    }
+                    if currentArticle.coverImageURL == nil, let img = extracted.imageURL, !img.isEmpty {
+                        currentArticle.coverImageURL = img
+                    }
+                    try? modelContext.save()
+                    rebuildParsedBlocks(from: extracted.plainText)
+                    if !userExplicitlyChoseWeb {
+                        let wv = liveWebView
+                        Task { @MainActor in
+                            if let wv,
+                               let captured = await AuthenticatedWebView.captureCurrentAnchor(
+                                   from: wv,
+                                   requireUserMovement: false
+                               ),
+                               currentArticle.id == targetID {
+                                syncController.currentAnchor = captured
+                            }
+                            guard currentArticle.id == targetID, !userExplicitlyChoseWeb else { return }
+                            if !syncController.currentAnchor.atTop {
+                                readerSyncRequest = ReadingSyncRequest(anchor: syncController.currentAnchor)
+                            }
+                            withAnimation(.easeInOut(duration: 0.22)) {
+                                useWebView = false
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
-    private func handleScrollRatioChange(_ ratio: Double) {
-        if ratio > currentArticle.readProgress {
-            currentArticle.readProgress = min(0.98, ratio)
-            if ratio >= 0.96 {
-                currentArticle.isRead = true
+    private func rebuildParsedBlocks(from plainText: String?) {
+        let rawParagraphs = (plainText ?? "")
+            .components(separatedBy: "\n\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        parsedBlocks = rawParagraphs.enumerated().map { idx, text in
+            if let fig = PDFInlineFigureMarker.parse(text) {
+                return ReaderBlock(id: idx, rawText: text, figureURL: fig.url, figureCaption: fig.caption)
+            }
+            return ReaderBlock(id: idx, rawText: text, figureURL: nil, figureCaption: nil)
+        }
+        let candidates = parsedBlocks.map {
+            ReadingAnchorMatcher.BlockCandidate(
+                id: $0.id,
+                rawText: $0.rawText,
+                isFigure: $0.isFigure,
+                figureCaption: $0.figureCaption
+            )
+        }
+        syncController.blockWeights = ReadingAnchorMatcher.blockWeights(for: candidates)
+    }
+
+    private func recordLiveAnchor(_ anchor: ReadingAnchor, fromReader: Bool) {
+        syncController.currentAnchor = anchor
+        let ratio = anchor.ratio
+
+        // Throttle SwiftData @Model writes during scroll so scrolling never triggers
+        // cascading @Observable re-renders across ArticleReaderView and ExploreView.
+        if !currentArticle.isRead {
+            if abs(ratio - syncController.lastPersistedProgress) >= 0.05 || ratio >= 0.96 {
+                currentArticle.readProgress = ratio >= 0.96 ? 1.0 : min(0.98, ratio)
+                syncController.lastPersistedProgress = currentArticle.readProgress
+                if ratio >= 0.96 {
+                    currentArticle.isRead = true
+                }
             }
         }
-        let delta = ratio - lastScrollRatio
-        if delta > 0.05 && ratio > 0.12 && toolbarMode == .expanded {
-            withAnimation(.spring(response: 0.36, dampingFraction: 0.84)) {
-                toolbarMode = .compact
+
+        // Responsive directional toolbar collapse/expand
+        let prevRatio = syncController.lastObservedRatio
+        if ratio > prevRatio {
+            if syncController.lastScrollDirection < 0 {
+                syncController.toolbarDirectionAnchorRatio = prevRatio
             }
-        } else if delta < -0.05 && toolbarMode == .compact {
-            withAnimation(.spring(response: 0.36, dampingFraction: 0.84)) {
-                toolbarMode = .expanded
+            syncController.lastScrollDirection = 1
+            if ratio - syncController.toolbarDirectionAnchorRatio > 0.045
+                && ratio > 0.08
+                && toolbarMode == .expanded {
+                syncController.toolbarDirectionAnchorRatio = ratio
+                withAnimation(.spring(response: 0.36, dampingFraction: 0.84)) {
+                    toolbarMode = .compact
+                }
+            }
+        } else if ratio < prevRatio {
+            if syncController.lastScrollDirection > 0 {
+                syncController.toolbarDirectionAnchorRatio = prevRatio
+            }
+            syncController.lastScrollDirection = -1
+            if (syncController.toolbarDirectionAnchorRatio - ratio > 0.035 || anchor.atTop || ratio < 0.04)
+                && toolbarMode == .compact {
+                syncController.toolbarDirectionAnchorRatio = ratio
+                withAnimation(.spring(response: 0.36, dampingFraction: 0.84)) {
+                    toolbarMode = .expanded
+                }
             }
         }
-        lastScrollRatio = ratio
+        syncController.lastObservedRatio = ratio
+    }
+
+    private func persistCurrentPosition(for article: Article) {
+        let anchor = syncController.currentAnchor
+        if !article.isRead {
+            article.readProgress = anchor.atTop ? 0 : min(0.98, anchor.ratio)
+            if anchor.ratio >= 0.96 {
+                article.isRead = true
+                article.readProgress = 1.0
+            }
+        }
+        if anchor.atTop {
+            ReadingPositionStore.shared.clear(for: article.id)
+        } else {
+            ReadingPositionStore.shared.save(anchor, for: article.id)
+        }
+        try? modelContext.save()
     }
 
     private func toggleReaderWebMode() {
         if !currentArticle.isAvailableOffline && useWebView {
             captureFromLiveWebViewOrQueue()
-        } else {
+            return
+        }
+
+        if !useWebView {
+            // Switching Clean Reader -> Web / PDF View
+            let snapshot = syncController.currentAnchor
+            if !snapshot.atTop {
+                ReadingPositionStore.shared.save(snapshot, for: currentArticle.id)
+            }
+            syncController.webEnteredFromReader = true
+            syncController.toolbarDirectionAnchorRatio = snapshot.ratio
+            syncController.lastObservedRatio = snapshot.ratio
+            webSyncRequest = ReadingSyncRequest(anchor: snapshot)
+            hasActivatedWebView = true
             withAnimation(.easeInOut(duration: 0.22)) {
-                useWebView.toggle()
+                useWebView = true
+                userExplicitlyChoseWeb = true
+            }
+        } else if cachedSFPLPDFURL != nil {
+            // Switching Offline Magazine PDF -> Clean Reader
+            if let captured = pdfBridge.captureCurrentAnchor(requireUserMovement: syncController.webEnteredFromReader) {
+                syncController.currentAnchor = captured
+                if !captured.atTop {
+                    ReadingPositionStore.shared.save(captured, for: currentArticle.id)
+                }
+            }
+            let target = syncController.currentAnchor
+            syncController.webEnteredFromReader = false
+            syncController.toolbarDirectionAnchorRatio = target.ratio
+            syncController.lastObservedRatio = target.ratio
+            selectedWebQuote = ""
+            readerSyncRequest = ReadingSyncRequest(anchor: target)
+            withAnimation(.easeInOut(duration: 0.22)) {
+                useWebView = false
+                userExplicitlyChoseWeb = false
+            }
+        } else {
+            // Switching Live Web View -> Clean Reader (capture exact live DOM spot first)
+            let wv = liveWebView
+            let requireMovement = syncController.webEnteredFromReader
+            let articleID = currentArticle.id
+            Task { @MainActor in
+                if let wv,
+                   let captured = await AuthenticatedWebView.captureCurrentAnchor(
+                       from: wv,
+                       requireUserMovement: requireMovement
+                   ),
+                   currentArticle.id == articleID {
+                    syncController.currentAnchor = captured
+                    if !captured.atTop {
+                        ReadingPositionStore.shared.save(captured, for: articleID)
+                    }
+                }
+                guard currentArticle.id == articleID else { return }
+                let target = syncController.currentAnchor
+                syncController.webEnteredFromReader = false
+                syncController.toolbarDirectionAnchorRatio = target.ratio
+                syncController.lastObservedRatio = target.ratio
+                selectedWebQuote = ""
+                readerSyncRequest = ReadingSyncRequest(anchor: target)
+                withAnimation(.easeInOut(duration: 0.22)) {
+                    useWebView = false
+                    userExplicitlyChoseWeb = false
+                }
             }
         }
     }
@@ -760,7 +1320,8 @@ struct ArticleReaderView: View {
             DiaryManager.recordArticleSaved(currentArticle, in: modelContext)
             showToast("Marked as finished")
         } else {
-            currentArticle.readProgress = 0.08
+            currentArticle.readProgress = 0
+            ReadingPositionStore.shared.clear(for: currentArticle.id)
             showToast("Marked unread")
         }
         try? modelContext.save()
@@ -768,12 +1329,18 @@ struct ArticleReaderView: View {
 
     private func captureFromLiveWebViewOrQueue() {
         if let wv = liveWebView {
-            Task {
+            let articleID = currentArticle.id
+            Task { @MainActor in
+                let capturedAnchor = await AuthenticatedWebView.captureCurrentAnchor(
+                    from: wv,
+                    requireUserMovement: false
+                )
                 if let jsonStr = try? await wv.evaluateJavaScript(OfflineDownloader.articleExtractionJS) as? String,
                    let data = jsonStr.data(using: .utf8),
                    let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                    let plainText = payload["plainText"] as? String,
                    plainText.count >= 180 {
+                    guard currentArticle.id == articleID else { return }
                     currentArticle.cachedPlainText = plainText
                     currentArticle.cachedReaderHTML = payload["html"] as? String
                     currentArticle.offlineState = .downloaded
@@ -786,7 +1353,18 @@ struct ArticleReaderView: View {
                     }
                     currentArticle.estimatedMinutes = max(2, plainText.split(whereSeparator: \.isWhitespace).count / 220)
                     try? modelContext.save()
+                    rebuildParsedBlocks(from: plainText)
+                    if let capturedAnchor {
+                        syncController.currentAnchor = capturedAnchor
+                        if !capturedAnchor.atTop {
+                            ReadingPositionStore.shared.save(capturedAnchor, for: articleID)
+                        }
+                    }
+                    readerSyncRequest = ReadingSyncRequest(anchor: syncController.currentAnchor)
+                    syncController.webEnteredFromReader = false
+                    selectedWebQuote = ""
                     useWebView = false
+                    userExplicitlyChoseWeb = false
                     showToast("Captured offline reader copy")
                     return
                 }
@@ -800,11 +1378,430 @@ struct ArticleReaderView: View {
     }
 
     private func showToast(_ message: String) {
+        dismissListToast()
         withAnimation { toastMessage = message }
         Task {
             try? await Task.sleep(nanoseconds: 2_200_000_000)
             await MainActor.run {
                 withAnimation { toastMessage = nil }
+            }
+        }
+    }
+
+    private func showListToast(article: Article, outcome: ReadingListManager.QuickToggleOutcome) {
+        listToastDismissTask?.cancel()
+        toastMessage = nil
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) {
+            listToast = ListQuickActionToast(article: article, outcome: outcome)
+        }
+        listToastDismissTask = Task {
+            try? await Task.sleep(nanoseconds: 3_400_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    listToast = nil
+                }
+            }
+        }
+    }
+
+    private func dismissListToast() {
+        listToastDismissTask?.cancel()
+        withAnimation(.easeInOut(duration: 0.18)) {
+            listToast = nil
+        }
+    }
+}
+
+// MARK: - Reader Scroll Geometry & Non-Observable Sync Controller
+
+private struct ReaderBlockFrame: Equatable {
+    let minY: Int
+    let maxY: Int
+}
+
+private struct VisibleReaderBlocksKey: PreferenceKey {
+    static var defaultValue: [Int: ReaderBlockFrame] = [:]
+
+    static func reduce(value: inout [Int: ReaderBlockFrame], nextValue: () -> [Int: ReaderBlockFrame]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
+/// Reference-type holder for high-frequency scroll tracking state so frame updates
+/// during 120fps scrolling never invalidate SwiftUI view bodies.
+private final class ReaderSyncController {
+    var currentAnchor: ReadingAnchor = .top
+    var viewportHeight: CGFloat = 780
+    var blockWeights: [Double] = []
+    var lastMeasuredFrames: [Int: ReaderBlockFrame] = [:]
+    var isRestoringReaderScroll: Bool = false
+    var lastAppliedReaderSyncID: UUID?
+    var lastObservedRatio: Double = 0
+    var toolbarDirectionAnchorRatio: Double = 0
+    var lastScrollDirection: Int = 0
+    var lastPersistedProgress: Double = 0
+    var webEnteredFromReader: Bool = false
+
+    private var restoreGeneration: Int = 0
+
+    func resetForNewArticle(initialAnchor: ReadingAnchor, persistedProgress: Double) {
+        currentAnchor = initialAnchor
+        lastMeasuredFrames = [:]
+        isRestoringReaderScroll = false
+        restoreGeneration += 1
+        lastAppliedReaderSyncID = nil
+        lastObservedRatio = initialAnchor.ratio
+        toolbarDirectionAnchorRatio = initialAnchor.ratio
+        lastScrollDirection = 0
+        lastPersistedProgress = persistedProgress
+        webEnteredFromReader = false
+    }
+
+    func beginReaderRestore() -> Int {
+        restoreGeneration += 1
+        isRestoringReaderScroll = true
+        return restoreGeneration
+    }
+
+    func isRestoreCurrent(_ token: Int) -> Bool {
+        token == restoreGeneration
+    }
+
+    func endReaderRestore(token: Int) {
+        if token == restoreGeneration {
+            isRestoringReaderScroll = false
+        }
+    }
+}
+
+/// Lightweight imperative handle allowing `ArticleReaderView` to synchronously capture
+/// the current visible PDF anchor right before switching back to Clean Reader.
+private final class LocalPDFSyncBridge {
+    weak var coordinator: LocalMagazinePDFView.Coordinator?
+
+    func captureCurrentAnchor(requireUserMovement: Bool) -> ReadingAnchor? {
+        coordinator?.captureCurrentAnchor(requireUserMovement: requireUserMovement)
+    }
+
+    func reset() {
+        coordinator = nil
+    }
+}
+
+// MARK: - Native Offline Magazine PDF Reader (Instant Print Pages, Zero Logins)
+
+private struct LocalMagazinePDFView: UIViewRepresentable {
+    let pdfURL: URL
+    let startPage: Int
+    var endPageHint: Int? = nil
+    var estimatedMinutes: Int = 8
+    var syncRequest: ReadingSyncRequest? = nil
+    var bridge: LocalPDFSyncBridge? = nil
+    var onSelectionChanged: ((String) -> Void)?
+    var onAnchorChanged: ((ReadingAnchor) -> Void)?
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeUIView(context: Context) -> PDFView {
+        let pdfView = PDFView()
+        pdfView.autoScales = true
+        pdfView.displayMode = .singlePageContinuous
+        pdfView.displayDirection = .vertical
+        pdfView.displaysPageBreaks = true
+        pdfView.pageShadowsEnabled = true
+        pdfView.backgroundColor = UIColor.systemBackground
+
+        if let doc = PDFDocument(url: pdfURL) {
+            pdfView.document = doc
+        }
+
+        context.coordinator.attach(to: pdfView)
+        bridge?.coordinator = context.coordinator
+
+        let initialReq = syncRequest ?? ReadingSyncRequest(anchor: .top)
+        DispatchQueue.main.async {
+            context.coordinator.applySyncRequest(initialReq, on: pdfView)
+        }
+        return pdfView
+    }
+
+    func updateUIView(_ uiView: PDFView, context: Context) {
+        let coord = context.coordinator
+        coord.parent = self
+        bridge?.coordinator = coord
+
+        if coord.lastStartPage != startPage {
+            coord.lastStartPage = startPage
+            coord.appliedSyncRequestID = nil
+            let req = syncRequest ?? ReadingSyncRequest(anchor: .top)
+            coord.applySyncRequest(req, on: uiView)
+            return
+        }
+
+        if let req = syncRequest, req.id != coord.appliedSyncRequestID {
+            coord.applySyncRequest(req, on: uiView)
+        }
+    }
+
+    final class Coordinator: NSObject {
+        var parent: LocalMagazinePDFView
+        var lastStartPage: Int
+        var appliedSyncRequestID: UUID?
+        private weak var observedView: PDFView?
+        private var suppressUntil: Date = .distantPast
+        private var userMoved: Bool = false
+        private var lastProgrammaticPageIndex: Int?
+        private var lastProgrammaticPointY: CGFloat?
+
+        init(parent: LocalMagazinePDFView) {
+            self.parent = parent
+            self.lastStartPage = parent.startPage
+        }
+
+        func attach(to pdfView: PDFView) {
+            observedView = pdfView
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(handleSelectionChanged),
+                name: .PDFViewSelectionChanged,
+                object: pdfView
+            )
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(handlePageChanged),
+                name: .PDFViewPageChanged,
+                object: pdfView
+            )
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(handleVisiblePagesChanged),
+                name: .PDFViewVisiblePagesChanged,
+                object: pdfView
+            )
+        }
+
+        deinit {
+            NotificationCenter.default.removeObserver(self)
+        }
+
+        private func pageBoundsIndices(in doc: PDFDocument) -> (startIdx: Int, endIdx: Int) {
+            let maxIdx = max(0, doc.pageCount - 1)
+            let startIdx = max(0, min(maxIdx, parent.startPage - 1))
+            let endIdx: Int
+            if let hint = parent.endPageHint {
+                endIdx = max(startIdx, min(maxIdx, hint - 1))
+            } else {
+                let estPages = max(2, parent.estimatedMinutes / 2 + 2)
+                endIdx = min(maxIdx, startIdx + estPages)
+            }
+            return (startIdx, endIdx)
+        }
+
+        func applySyncRequest(_ request: ReadingSyncRequest, on pdfView: PDFView) {
+            appliedSyncRequestID = request.id
+            guard let doc = pdfView.document, doc.pageCount > 0 else { return }
+
+            let (startIdx, endIdx) = pageBoundsIndices(in: doc)
+            let searchEndIdx = min(doc.pageCount - 1, max(endIdx, startIdx + 12))
+            let anchor = request.anchor
+
+            suppressUntil = Date().addingTimeInterval(0.45)
+            userMoved = false
+
+            if anchor.atTop && anchor.ratio <= 0.02 {
+                if let page = doc.page(at: startIdx) {
+                    pdfView.go(to: page)
+                }
+                recordProgrammaticDestination(from: pdfView, fallbackPageIndex: startIdx)
+                return
+            }
+
+            // 1. Primary strategy: match exact/fuzzy text snippet within this article's PDF pages
+            if let rawAnchor = anchor.anchorText {
+                let normQuery = ReadingAnchorMatcher.normalize(rawAnchor)
+                let qWords = ReadingAnchorMatcher.words(from: normQuery)
+
+                // Fast exact phrase lookup via PDFDocument.findString (scrolls to exact line/column!)
+                if qWords.count >= 5 {
+                    let candidatePhrases: [String] = {
+                        var phrases: [String] = []
+                        // Skip first 1-2 words to survive magazine drop-caps
+                        if qWords.count >= 8 {
+                            phrases.append(qWords[2..<min(8, qWords.count)].joined(separator: " "))
+                        }
+                        let mid = max(0, qWords.count / 2 - 2)
+                        phrases.append(qWords[mid..<min(mid + 5, qWords.count)].joined(separator: " "))
+                        phrases.append(qWords[0..<min(5, qWords.count)].joined(separator: " "))
+                        return phrases
+                    }()
+
+                    for phrase in candidatePhrases where phrase.count >= 16 {
+                        let matches = doc.findString(phrase, withOptions: [.caseInsensitive])
+                        if let inRange = matches.first(where: { sel in
+                            guard let p = sel.pages.first else { return false }
+                            let idx = doc.index(for: p)
+                            return idx >= startIdx && idx <= searchEndIdx
+                        }) {
+                            pdfView.go(to: inRange)
+                            let matchedIdx = inRange.pages.first.map { doc.index(for: $0) } ?? startIdx
+                            recordProgrammaticDestination(from: pdfView, fallbackPageIndex: matchedIdx)
+                            return
+                        }
+                    }
+                }
+
+                // Fuzzy normalized page-text match (handles hyphenated line breaks & multi-column PDF text)
+                if normQuery.count >= 12 {
+                    let qBigrams = ReadingAnchorMatcher.bigrams(from: qWords)
+                    let dropCapTail = qWords.count >= 6
+                        ? qWords.dropFirst(2).prefix(12).joined(separator: " ")
+                        : ""
+                    let midWindow: String = {
+                        guard normQuery.count >= 56 else { return "" }
+                        let offset = min(normQuery.count - 36, max(8, normQuery.count / 4))
+                        let s = normQuery.index(normQuery.startIndex, offsetBy: offset)
+                        let e = normQuery.index(s, offsetBy: min(44, normQuery.count - offset))
+                        return String(normQuery[s..<e]).trimmingCharacters(in: .whitespaces)
+                    }()
+
+                    var bestPageIdx: Int?
+                    var bestScore: Double = 0
+                    for idx in startIdx...searchEndIdx {
+                        guard let pageText = doc.page(at: idx)?.string, !pageText.isEmpty else { continue }
+                        let normPage = ReadingAnchorMatcher.normalize(pageText)
+                        let score = ReadingAnchorMatcher.similarityScore(
+                            queryNormalized: normQuery,
+                            queryWords: qWords,
+                            queryBigrams: qBigrams,
+                            queryDropCapTail: dropCapTail,
+                            queryMiddleWindow: midWindow,
+                            candidateNormalized: normPage
+                        )
+                        if score > bestScore {
+                            bestScore = score
+                            bestPageIdx = idx
+                        }
+                    }
+
+                    if let matchedIdx = bestPageIdx, bestScore >= 0.48, let page = doc.page(at: matchedIdx) {
+                        pdfView.go(to: page)
+                        recordProgrammaticDestination(from: pdfView, fallbackPageIndex: matchedIdx)
+                        return
+                    }
+                }
+            }
+
+            // 2. Fallback: article-scoped page interpolation
+            let span = max(0, endIdx - startIdx)
+            let targetIdx = min(doc.pageCount - 1, startIdx + Int((anchor.ratio * Double(span)).rounded()))
+            if let page = doc.page(at: targetIdx) {
+                pdfView.go(to: page)
+            }
+            recordProgrammaticDestination(from: pdfView, fallbackPageIndex: targetIdx)
+        }
+
+        private func recordProgrammaticDestination(from pdfView: PDFView, fallbackPageIndex: Int) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self, weak pdfView] in
+                guard let self, let pdfView, let doc = pdfView.document else { return }
+                if let dest = pdfView.currentDestination, let p = dest.page {
+                    self.lastProgrammaticPageIndex = doc.index(for: p)
+                    self.lastProgrammaticPointY = dest.point.y
+                } else {
+                    self.lastProgrammaticPageIndex = fallbackPageIndex
+                    self.lastProgrammaticPointY = nil
+                }
+            }
+        }
+
+        func captureCurrentAnchor(requireUserMovement: Bool) -> ReadingAnchor? {
+            guard let view = observedView,
+                  let doc = view.document,
+                  doc.pageCount > 0,
+                  let currentPage = view.currentPage else { return nil }
+
+            let pageIdx = doc.index(for: currentPage)
+            let currentDestY = view.currentDestination?.point.y
+
+            if requireUserMovement && !userMoved {
+                let pageChanged = (lastProgrammaticPageIndex != nil && pageIdx != lastProgrammaticPageIndex)
+                let scrolledOnPage: Bool = {
+                    guard let prevY = lastProgrammaticPointY, let curY = currentDestY else { return false }
+                    return abs(curY - prevY) > 28
+                }()
+                if !pageChanged && !scrolledOnPage {
+                    return nil
+                }
+            }
+
+            let (startIdx, endIdx) = pageBoundsIndices(in: doc)
+            let span = max(1, endIdx - startIdx)
+            let ratio = min(1.0, max(0.0, Double(pageIdx - startIdx) / Double(span)))
+
+            // Extract visible text from the upper portion of the current PDF page
+            let topBandInView = CGRect(
+                x: 0,
+                y: min(72, view.bounds.height * 0.10),
+                width: view.bounds.width,
+                height: max(180, view.bounds.height * 0.55)
+            )
+            let pageRect = view.convert(topBandInView, to: currentPage)
+            let rawText = currentPage.selection(for: pageRect)?.string ?? currentPage.string ?? ""
+            let cleanedLines = rawText
+                .components(separatedBy: .newlines)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { line in
+                    if line.count < 4 { return false }
+                    if line.allSatisfy({ $0.isNumber || $0.isWhitespace }) { return false }
+                    return true
+                }
+            let joined = cleanedLines.joined(separator: " ")
+                .replacingOccurrences(of: "- ", with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+
+            let primary = joined.count >= 20 ? String(joined.prefix(260)) : nil
+            let secondary: String? = {
+                guard joined.count >= 300 else { return nil }
+                let start = joined.index(joined.startIndex, offsetBy: 220)
+                return String(joined[start...].prefix(200))
+            }()
+
+            let atTop = (pageIdx <= startIdx) && ratio <= 0.01 && (currentDestY == nil || (currentDestY ?? 0) >= currentPage.bounds(for: .mediaBox).height * 0.88)
+
+            return ReadingAnchor(
+                ratio: ratio,
+                anchorText: primary,
+                secondaryAnchorText: secondary,
+                intraBlockFraction: 0,
+                readerBlockIndex: nil,
+                atTop: atTop
+            )
+        }
+
+        @objc private func handleSelectionChanged() {
+            let text = observedView?.currentSelection?.string?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            DispatchQueue.main.async {
+                self.parent.onSelectionChanged?(text)
+            }
+        }
+
+        @objc private func handlePageChanged() {
+            emitAnchorIfUserDriven()
+        }
+
+        @objc private func handleVisiblePagesChanged() {
+            emitAnchorIfUserDriven()
+        }
+
+        private func emitAnchorIfUserDriven() {
+            guard Date() >= suppressUntil else { return }
+            userMoved = true
+            guard let anchor = captureCurrentAnchor(requireUserMovement: false) else { return }
+            DispatchQueue.main.async {
+                self.parent.onAnchorChanged?(anchor)
             }
         }
     }
@@ -989,5 +1986,170 @@ private struct QuoteComposerSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+    }
+}
+
+// MARK: - Smooth Zero-Jump Reader Image Cache & View
+
+/// Memory-cached, background-decoded image loader for inline Reader figures (both Substack CDN
+/// URLs and local cropped magazine JPEGs). Pre-computes exact aspect ratios before download/decode
+/// so `LazyVStack` reserves stable height and never jumps while scrolling.
+final class ReaderImageCache: @unchecked Sendable {
+    static let shared = ReaderImageCache()
+
+    private let imageCache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 80
+        c.totalCostLimit = 90 * 1024 * 1024
+        return c
+    }()
+
+    private let aspectCache = NSCache<NSString, NSNumber>()
+
+    private static let substackDimensionRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"_(\d{2,5})x(\d{2,5})\.(?:png|jpe?g|webp|gif)(?:\?|$|%)"#,
+        options: .caseInsensitive
+    )
+
+    func cachedImage(for urlString: String) -> UIImage? {
+        imageCache.object(forKey: urlString as NSString)
+    }
+
+    /// Returns a fast pre-load aspect ratio (`width / height`) when determinable from Substack CDN
+    /// `_WxH` filenames or local JPEG headers (<0.1ms via ImageIO, zero pixel decode).
+    func knownAspectRatio(for urlString: String) -> CGFloat? {
+        let key = urlString as NSString
+        if let cached = aspectCache.object(forKey: key) {
+            return CGFloat(cached.doubleValue)
+        }
+        if let img = imageCache.object(forKey: key), img.size.height > 0 {
+            let r = img.size.width / img.size.height
+            aspectCache.setObject(NSNumber(value: Double(r)), forKey: key)
+            return r
+        }
+        if urlString.hasPrefix("file://"), let fileURL = URL(string: urlString) {
+            if let src = CGImageSourceCreateWithURL(fileURL as CFURL, nil),
+               let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+               let w = props[kCGImagePropertyPixelWidth] as? CGFloat,
+               let h = props[kCGImagePropertyPixelHeight] as? CGFloat,
+               w > 0, h > 0 {
+                let r = w / h
+                aspectCache.setObject(NSNumber(value: Double(r)), forKey: key)
+                return r
+            }
+            return nil
+        }
+        if let regex = Self.substackDimensionRegex {
+            let decoded = urlString.removingPercentEncoding ?? urlString
+            let range = NSRange(decoded.startIndex..<decoded.endIndex, in: decoded)
+            if let match = regex.firstMatch(in: decoded, range: range),
+               match.numberOfRanges >= 3,
+               let r1 = Range(match.range(at: 1), in: decoded),
+               let r2 = Range(match.range(at: 2), in: decoded),
+               let w = Double(decoded[r1]),
+               let h = Double(decoded[r2]),
+               w > 0, h > 0 {
+                let r = CGFloat(w / h)
+                aspectCache.setObject(NSNumber(value: Double(r)), forKey: key)
+                return r
+            }
+        }
+        return nil
+    }
+
+    func loadImage(for urlString: String) async -> UIImage? {
+        let key = urlString as NSString
+        if let cached = imageCache.object(forKey: key) {
+            return cached
+        }
+        guard let url = URL(string: urlString) else { return nil }
+
+        let loaded: UIImage? = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+            let data: Data?
+            if url.isFileURL {
+                data = try? Data(contentsOf: url)
+            } else if url.scheme == "https" || url.scheme == "http" {
+                var req = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 20)
+                req.setValue("image/*", forHTTPHeaderField: "Accept")
+                data = try? await URLSession.shared.data(for: req).0
+            } else {
+                data = nil
+            }
+            guard let data, let raw = UIImage(data: data) else { return nil }
+            // Decode pixels off the main thread so CoreAnimation never hitches when entering viewport
+            return await raw.byPreparingForDisplay() ?? raw
+        }.value
+
+        if let loaded {
+            let cost = Int(loaded.size.width * loaded.size.height * loaded.scale * loaded.scale * 4)
+            imageCache.setObject(loaded, forKey: key, cost: max(1, cost))
+            if loaded.size.height > 0 {
+                aspectCache.setObject(NSNumber(value: Double(loaded.size.width / loaded.size.height)), forKey: key)
+            }
+        }
+        return loaded
+    }
+}
+
+private struct CachedFigureImageView: View {
+    let urlString: String
+
+    @State private var image: UIImage?
+    @State private var aspectRatio: CGFloat?
+    @State private var didFail = false
+
+    init(urlString: String) {
+        self.urlString = urlString
+        _image = State(initialValue: ReaderImageCache.shared.cachedImage(for: urlString))
+        _aspectRatio = State(initialValue: ReaderImageCache.shared.knownAspectRatio(for: urlString))
+    }
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: .infinity)
+                    .frame(maxHeight: 420)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(Color.black.opacity(0.08), lineWidth: 0.75)
+                    )
+            } else if !didFail {
+                // Reserve exact aspect-ratio height before decode/download completes -> zero scroll jump!
+                Group {
+                    if let ratio = aspectRatio, ratio > 0.2, ratio < 5.0 {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(Color.black.opacity(0.045))
+                            .aspectRatio(ratio, contentMode: .fit)
+                            .frame(maxWidth: .infinity)
+                            .frame(maxHeight: 420)
+                    } else {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(Color.black.opacity(0.045))
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 220)
+                    }
+                }
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(Color.black.opacity(0.05), lineWidth: 0.75)
+                )
+            }
+        }
+        .task(id: urlString) {
+            if image == nil {
+                if let loaded = await ReaderImageCache.shared.loadImage(for: urlString) {
+                    if loaded.size.height > 0 {
+                        aspectRatio = loaded.size.width / loaded.size.height
+                    }
+                    image = loaded
+                } else {
+                    didFail = true
+                }
+            }
+        }
     }
 }

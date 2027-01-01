@@ -101,6 +101,7 @@ struct DiaryDayDetailView: View {
             topFloatingControls
         }
         .toolbar(.hidden, for: .navigationBar)
+        .enableSwipeBack()
         .onAppear {
             resolveCoverIfNeeded()
         }

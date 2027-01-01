@@ -113,7 +113,7 @@ struct ReadingDiaryView: View {
                             }
                         }
                     }
-                    .padding(.top, 68)
+                    .padding(.top, 88)
                     .padding(.bottom, 110)
                 }
                 .onAppear {
@@ -128,6 +128,7 @@ struct ReadingDiaryView: View {
             topFloatingHeader
         }
         .toolbar(.hidden, for: .navigationBar)
+        .enableSwipeBack()
         .navigationDestination(item: $selectedEntry) { entry in
             DiaryDayDetailView(entry: entry)
         }

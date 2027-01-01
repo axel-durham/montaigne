@@ -122,8 +122,59 @@ final class OfflineDownloader: NSObject, ObservableObject {
         next.offlineState = .downloading
         try? modelContext?.save()
 
-        guard let url = URL(string: next.url), let webView else {
+        guard let url = URL(string: next.url) else {
             finishCurrent(withError: "Invalid article URL")
+            return
+        }
+
+        // Fast direct HTML path for free, server-rendered Asterisk & Empty Set essays
+        if FeedService.isAsteriskArticleURL(next.url) || FeedService.isEmptySetArticleURL(next.url) {
+            timeoutTask?.cancel()
+            timeoutTask = Task { [weak self] in
+                let extracted: FeedService.ExtractedWebArticle?
+                if FeedService.isAsteriskArticleURL(next.url) {
+                    extracted = await FeedService.fetchAsteriskArticleContent(for: next.url)
+                } else {
+                    extracted = await FeedService.fetchEmptySetArticleContent(for: next.url)
+                }
+                guard !Task.isCancelled, let self, self.activeArticle?.id == next.id else { return }
+                if let extracted {
+                    next.cachedPlainText = extracted.plainText
+                    next.cachedReaderHTML = extracted.html
+                    next.downloadedAt = Date()
+                    next.offlineState = .downloaded
+                    next.downloadErrorMessage = nil
+                    next.estimatedMinutes = extracted.estimatedMinutes
+                    if next.author.isEmpty && !extracted.author.isEmpty {
+                        next.author = extracted.author
+                    }
+                    if next.coverImageURL == nil, let img = extracted.imageURL, !img.isEmpty {
+                        next.coverImageURL = img
+                    }
+                    if let cover = next.coverImageURL {
+                        let palette = await ColorExtractor.shared.palette(
+                            forImageURL: cover,
+                            fallbackHex: next.keyColorHex
+                        )
+                        next.keyColorHex = palette.primaryHex
+                        next.secondaryColorHex = palette.secondaryHex
+                    }
+                    try? self.modelContext?.save()
+                    self.activeArticle = nil
+                    self.processNextIfNeeded()
+                } else {
+                    self.loadCurrentInWebView(url: url)
+                }
+            }
+            return
+        }
+
+        loadCurrentInWebView(url: url)
+    }
+
+    private func loadCurrentInWebView(url: URL) {
+        guard let webView else {
+            finishCurrent(withError: "WebView unavailable")
             return
         }
 
@@ -155,6 +206,9 @@ final class OfflineDownloader: NSObject, ObservableObject {
         const candidates = [
             document.querySelector('article'),
             document.querySelector('.body.markup'), // Substack
+            document.querySelector('.content-blocks'), // Asterisk Magazine
+            document.querySelector('.article-text'), // Empty Set Magazine
+            document.querySelector('section.content'),
             document.querySelector('[name="articleBody"]'), // NYT
             document.querySelector('[data-testid="article-body"]'), // The Atlantic / modern sites
             document.querySelector('.article__body'),
@@ -164,15 +218,30 @@ final class OfflineDownloader: NSObject, ObservableObject {
         const root = candidates.sort((a, b) => (b.innerText || '').length - (a.innerText || '').length)[0] || document.body;
 
         const blocks = [];
-        const nodes = root.querySelectorAll('h1, h2, h3, p, blockquote, li');
+        const nodes = root.querySelectorAll('h1, h2, h3, p, blockquote, li, figure');
         const seen = new Set();
         nodes.forEach(node => {
-            if (node.closest('nav, header, footer, aside, .subscription-widget, .paywall, .comments')) return;
+            if (node.closest('nav, header, footer, aside, .subscription-widget, .paywall, .comments, .prev_next, .seealso, .notes-container, .footnotes-container, .further-reading-wrap, .author-block, [class*="newsletter"], [class*="promo"], [class*="sidebar"]')) return;
+            const tag = node.tagName.toLowerCase();
+            if (tag === 'figure') {
+                const img = node.querySelector('img');
+                const src = img ? (img.currentSrc || img.getAttribute('src') || '').trim() : '';
+                const cap = (node.querySelector('figcaption')?.innerText || '').replace(/\\s+/g, ' ').trim();
+                if (src && src.startsWith('http') && !src.toLowerCase().includes('brackets.png') && !seen.has('fig:' + src)) {
+                    seen.add('fig:' + src);
+                    const safeCap = cap.replace(/\\|/g, '—').replace(/\\]\\]/g, '');
+                    blocks.push({ tag: 'figure', text: `[[FIGURE|${src}|${safeCap}]]` });
+                }
+                return;
+            }
+            // Skip caption/credit paragraphs inside <figure> or <figcaption>, and skip <p> already captured inside <blockquote>
+            if (node.closest('figure, figcaption, [class*="caption"], [class*="credit"]')) return;
+            if (tag === 'p' && node.closest('blockquote')) return;
+
             const txt = (node.innerText || '').trim();
-            if (txt.length < 25 && node.tagName.toLowerCase() === 'p') return;
+            if (txt.length < 25 && tag === 'p') return;
             if (!txt || seen.has(txt)) return;
             seen.add(txt);
-            const tag = node.tagName.toLowerCase();
             if (tag === 'h1' || tag === 'h2' || tag === 'h3') {
                 blocks.push({ tag: 'h2', text: txt });
             } else if (tag === 'blockquote') {
@@ -221,7 +290,8 @@ final class OfflineDownloader: NSObject, ObservableObject {
                 let author = (payload["author"] as? String) ?? ""
                 let imageURL = (payload["imageURL"] as? String) ?? ""
 
-                if plainText.count >= 250 {
+                let proseOnly = PDFInlineFigureMarker.stripMarkers(from: plainText)
+                if proseOnly.count >= 250 {
                     article.cachedPlainText = plainText
                     article.cachedReaderHTML = html
                     article.downloadedAt = Date()
@@ -234,7 +304,7 @@ final class OfflineDownloader: NSObject, ObservableObject {
                     if article.coverImageURL == nil && !imageURL.isEmpty {
                         article.coverImageURL = imageURL
                     }
-                    let words = plainText.split(whereSeparator: \.isWhitespace).count
+                    let words = proseOnly.split(whereSeparator: \.isWhitespace).count
                     article.estimatedMinutes = max(2, words / 220)
 
                     if let cover = article.coverImageURL {

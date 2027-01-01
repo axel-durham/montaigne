@@ -1,5 +1,6 @@
 import SwiftData
 import SwiftUI
+import UIKit
 
 enum MontaigneTab: String, CaseIterable, Identifiable {
     case library = "Library"
@@ -19,11 +20,22 @@ enum MontaigneTab: String, CaseIterable, Identifiable {
     }
 }
 
-/// Shared UI chrome state so deep reader/detail views can cleanly hide the floating tab bar.
+/// Shared UI chrome state so deep reader/detail views can cleanly hide the floating tab bar,
+/// and tapping a tab button pops that tab's NavigationStack back to its root screen.
 @MainActor
 final class MontaigneChromeState: ObservableObject {
     static let shared = MontaigneChromeState()
     @Published var isTabBarHidden = false
+    @Published var tabResetTokens: [MontaigneTab: UUID] = [:]
+
+    func resetToken(for tab: MontaigneTab) -> UUID {
+        tabResetTokens[tab] ?? UUID(uuidString: "00000000-0000-0000-0000-000000000000")!
+    }
+
+    func resetToRoot(_ tab: MontaigneTab) {
+        tabResetTokens[tab] = UUID()
+        isTabBarHidden = false
+    }
 }
 
 struct RootTabView: View {
@@ -37,12 +49,16 @@ struct RootTabView: View {
                 switch selectedTab {
                 case .library:
                     LibraryView()
+                        .id(chrome.resetToken(for: .library))
                 case .quotes:
                     QuotesBrowserView()
+                        .id(chrome.resetToken(for: .quotes))
                 case .lists:
                     ListsView()
+                        .id(chrome.resetToken(for: .lists))
                 case .explore:
                     ExploreView()
+                        .id(chrome.resetToken(for: .explore))
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -67,7 +83,14 @@ struct RootTabView: View {
                     let isSelected = selectedTab == tab
                     Button {
                         withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
-                            selectedTab = tab
+                            if selectedTab == tab {
+                                chrome.resetToRoot(tab)
+                            } else {
+                                selectedTab = tab
+                                if tab == .explore {
+                                    chrome.resetToRoot(.explore)
+                                }
+                            }
                         }
                     } label: {
                         VStack(spacing: 3) {
@@ -87,6 +110,7 @@ struct RootTabView: View {
                         }
                     }
                     .buttonStyle(.plain)
+                    .accessibilityIdentifier("tab_\(tab.rawValue.lowercased())")
                 }
             }
             .padding(.horizontal, 6)
@@ -117,5 +141,18 @@ struct RootTabView: View {
         }
         .padding(.horizontal, 18)
         .padding(.bottom, 10)
+    }
+}
+
+// MARK: - Re-enable Interactive Left-to-Right Swipe Back with Hidden Navigation Bars
+
+extension UINavigationController: @retroactive UIGestureRecognizerDelegate {
+    override open func viewDidLoad() {
+        super.viewDidLoad()
+        interactivePopGestureRecognizer?.delegate = self
+    }
+
+    public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        viewControllers.count > 1
     }
 }
